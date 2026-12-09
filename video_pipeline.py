@@ -631,6 +631,194 @@ def render_scene_cards(
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# FFmpeg Video Assembler (Task 5): Audio Concat + Video Assembly
+# ─────────────────────────────────────────────────────────────────────────────
+
+def concat_audio_files(audio_paths: list[Path], output_path: Path) -> Path:
+    """Concatenate a list of audio files into a single file via the ffmpeg concat demuxer.
+
+    Writes an ffmpeg concat list file (``audio_list.txt``) in the same directory
+    as *output_path*, then runs::
+
+        ffmpeg -f concat -safe 0 -i list.txt -c copy output.mp3
+
+    Args:
+        audio_paths: Ordered list of audio file paths to concatenate.
+        output_path: Destination path for the concatenated audio.
+
+    Returns:
+        *output_path* on success.
+
+    Raises:
+        subprocess.CalledProcessError: If ffmpeg exits with a non-zero status.
+    """
+    list_path = output_path.parent / "audio_list.txt"
+    with list_path.open("w", encoding="utf-8") as fh:
+        for p in audio_paths:
+            fh.write(f"file '{p}'\n")
+
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-f", "concat",
+            "-safe", "0",
+            "-i", str(list_path),
+            "-c", "copy",
+            str(output_path),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    return output_path
+
+
+def build_ffmpeg_command(
+    card_paths: list[Path],
+    scenes: list[dict],
+    srt_path: Path,
+    output_path: Path,
+    crossfade_duration: float = 0.4,
+) -> list[str]:
+    """Build an ffmpeg command list that stitches scene card PNGs into an MP4.
+
+    For each scene card:
+      1. Adds a ``-loop 1 -t {duration} -i {card_path}`` input.
+      2. Applies a slow zoompan filter (``zoompan``) to simulate motion.
+      3. Chains ``xfade`` crossfade transitions between adjacent scenes.
+      4. Burns in subtitles via the ``subtitles=`` filter.
+      5. Mixes in a pre-concatenated audio track.
+
+    Crossfade offset formula (each crossfade eats into both adjacent scenes)::
+
+        offset[i] = sum(durations[:i+1]) - (i+1) * crossfade_duration
+
+    The convention for the concat audio path is ``output_path.parent / "audio.mp3"``.
+    Call :func:`concat_audio_files` before calling :func:`assemble_video` to
+    create that file.
+
+    Args:
+        card_paths:         Ordered list of PNG scene card paths.
+        scenes:             Scene dicts, each with an ``audio_duration_sec`` float.
+        srt_path:           Path to the SRT captions file for subtitle burn-in.
+        output_path:        Destination path for the assembled MP4.
+        crossfade_duration: Duration of each xfade crossfade in seconds (default 0.4).
+
+    Returns:
+        A list of strings suitable for passing directly to ``subprocess.run``.
+    """
+    n = len(card_paths)
+    durations = [scene["audio_duration_sec"] for scene in scenes]
+
+    # ── Inputs ───────────────────────────────────────────────────────────────
+    # One still-image input per scene card
+    inputs: list[str] = []
+    for card, dur in zip(card_paths, durations):
+        inputs += ["-loop", "1", "-t", str(dur), "-i", str(card)]
+
+    # Concat audio (must exist at this conventional path before running ffmpeg)
+    audio_path = output_path.parent / "audio.mp3"
+    inputs += ["-i", str(audio_path)]
+    audio_input_idx = n  # 0-indexed: n image inputs come first
+
+    # ── filter_complex ────────────────────────────────────────────────────────
+    filters: list[str] = []
+
+    # 1. Zoompan per scene
+    for i, dur in enumerate(durations):
+        frames = int(dur * 30)  # fps=30
+        zp = (
+            f"[{i}:v]zoompan=z='min(zoom+0.0005,1.15)':d={frames}:"
+            f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=1080x1920:fps=30[v{i}]"
+        )
+        filters.append(zp)
+
+    # 2. Xfade chain between adjacent zoompan outputs
+    # offset[i] = sum(durations[0:i+1]) - (i+1) * crossfade_duration
+    for i in range(n - 1):
+        offset = round(sum(durations[: i + 1]) - (i + 1) * crossfade_duration, 4)
+        left = f"[v0]" if i == 0 else f"[x{i - 1}]"
+        right = f"[v{i + 1}]"
+        out = f"[x{i}]"
+        xf = (
+            f"{left}{right}xfade=transition=fadeblack:"
+            f"duration={crossfade_duration}:offset={offset}{out}"
+        )
+        filters.append(xf)
+
+    # 3. Subtitle burn-in on the final xfade output
+    last_out = f"[x{n - 2}]"
+    # ffmpeg expects forward slashes; escape colons for the drive letter on Windows
+    srt_escaped = str(srt_path).replace("\\", "/")
+    # Escape the colon in Windows drive letters (e.g. "C:/..." → "C\:/...")
+    if len(srt_escaped) >= 2 and srt_escaped[1] == ":":
+        srt_escaped = srt_escaped[0] + "\\:" + srt_escaped[2:]
+    sub_filter = (
+        f"{last_out}subtitles={srt_escaped}:"
+        f"force_style='FontSize=24,PrimaryColour=&H00FFFFFF,"
+        f"OutlineColour=&H00000000,Outline=2,Alignment=2,MarginV=120'[vout]"
+    )
+    filters.append(sub_filter)
+
+    filter_complex = ";".join(filters)
+
+    # ── Assemble full command ─────────────────────────────────────────────────
+    cmd = [
+        "ffmpeg",
+        *inputs,
+        "-filter_complex", filter_complex,
+        "-map", "[vout]",
+        "-map", f"{audio_input_idx}:a",
+        "-c:v", "libx264",
+        "-preset", "medium",
+        "-crf", "23",
+        "-c:a", "aac",
+        "-b:a", "128k",
+        "-movflags", "+faststart",
+        str(output_path),
+    ]
+    return cmd
+
+
+def assemble_video(
+    card_paths: list[Path],
+    scenes: list[dict],
+    srt_path: Path,
+    output_path: Path,
+    crossfade_duration: float = 0.4,
+) -> Path:
+    """Assemble a final MP4 by concatenating scene audio then running ffmpeg.
+
+    Orchestrates the full video assembly:
+      1. Concatenates scene MP3s via :func:`concat_audio_files` →
+         ``{output_path.parent}/audio.mp3``.
+      2. Builds the ffmpeg command via :func:`build_ffmpeg_command`.
+      3. Runs ffmpeg with ``subprocess.run(..., check=True)``.
+
+    Args:
+        card_paths:         Ordered list of PNG scene card paths (from Task 4).
+        scenes:             Scene dicts with ``audio_path`` (Path) and
+                            ``audio_duration_sec`` (float) keys (from Task 3).
+        srt_path:           Path to the SRT captions file (from Task 3).
+        output_path:        Destination path for the assembled MP4.
+        crossfade_duration: Duration of each xfade crossfade in seconds (default 0.4).
+
+    Returns:
+        *output_path* on success.
+
+    Raises:
+        subprocess.CalledProcessError: If ffmpeg exits with a non-zero status.
+    """
+    audio_paths = [scene["audio_path"] for scene in scenes]
+    concat_audio_path = output_path.parent / "audio.mp3"
+    concat_audio_files(audio_paths, concat_audio_path)
+
+    cmd = build_ffmpeg_command(card_paths, scenes, srt_path, output_path, crossfade_duration)
+    subprocess.run(cmd, check=True, capture_output=True)
+
+    return output_path
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # CLI
 # ─────────────────────────────────────────────────────────────────────────────
 

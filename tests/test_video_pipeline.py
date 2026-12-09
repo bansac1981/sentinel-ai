@@ -1,6 +1,7 @@
 """Tests for video_pipeline — Article Loader + Frontmatter Parser (Task 1),
-Script Generator (Task 2), Audio Pipeline / Captions (Task 3), and
-HTML Scene Templates + Card Renderer (Task 4).
+Script Generator (Task 2), Audio Pipeline / Captions (Task 3),
+HTML Scene Templates + Card Renderer (Task 4), and
+FFmpeg Video Assembler (Task 5).
 """
 
 import json
@@ -21,6 +22,9 @@ from video_pipeline import (
     build_scene_context,
     render_html_to_png,
     render_scene_cards,
+    build_ffmpeg_command,
+    assemble_video,
+    concat_audio_files,
     HAS_PLAYWRIGHT,
 )
 
@@ -707,3 +711,117 @@ def test_render_scene_cards_produces_pngs(tmp_path):
         assert p.stat().st_size > 10_000, (
             f"scene_{i}.png too small ({p.stat().st_size} bytes)"
         )
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Task 5: FFmpeg Video Assembler — fixtures
+# ─────────────────────────────────────────────────────────────────────────────
+
+_FFMPEG_DURATIONS = [8.5, 16.7, 12.3, 5.5]
+
+def _make_ffmpeg_fixtures(tmp_path):
+    """Return (card_paths, scenes, srt_path, output_path) for ffmpeg tests."""
+    card_paths = [tmp_path / f"scene_{i}.png" for i in range(4)]
+    scenes = [{"audio_duration_sec": d} for d in _FFMPEG_DURATIONS]
+    srt_path = tmp_path / "captions.srt"
+    output_path = tmp_path / "output.mp4"
+    return card_paths, scenes, srt_path, output_path
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Task 5: build_ffmpeg_command — basic structure
+# ─────────────────────────────────────────────────────────────────────────────
+
+def test_build_ffmpeg_command_basic_structure(tmp_path):
+    """build_ffmpeg_command returns a list starting with 'ffmpeg', with -i for
+    each card path, output path as last argument, and contains zoompan/xfade."""
+    card_paths, scenes, srt_path, output_path = _make_ffmpeg_fixtures(tmp_path)
+
+    cmd = build_ffmpeg_command(card_paths, scenes, srt_path, output_path)
+
+    assert isinstance(cmd, list), "Command must be a list of strings"
+    assert cmd[0] == "ffmpeg", f"Command must start with 'ffmpeg', got {cmd[0]!r}"
+
+    # -i flag appears for each card path
+    for card in card_paths:
+        assert str(card) in cmd, f"{card} not found as an -i input in command"
+
+    # Output path is the final argument
+    assert cmd[-1] == str(output_path), (
+        f"Last argument must be output path, got {cmd[-1]!r}"
+    )
+
+    # filter_complex includes zoompan and xfade
+    cmd_str = " ".join(cmd)
+    assert "zoompan" in cmd_str, "Command must contain zoompan filter"
+    assert "xfade" in cmd_str, "Command must contain xfade transition"
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Task 5: build_ffmpeg_command — crossfade offsets
+# ─────────────────────────────────────────────────────────────────────────────
+
+def test_build_ffmpeg_command_crossfade_offsets(tmp_path):
+    """build_ffmpeg_command xfade offsets account for crossfade overlap.
+
+    For durations [8.5, 16.7, 12.3, 5.5] and crossfade_duration=0.4:
+      offset[0] = 8.5 - 0.4         = 8.1
+      offset[1] = 8.1 + 16.7 - 0.4  = 24.4
+      offset[2] = 24.4 + 12.3 - 0.4 = 36.3
+    """
+    card_paths, scenes, srt_path, output_path = _make_ffmpeg_fixtures(tmp_path)
+
+    cmd = build_ffmpeg_command(card_paths, scenes, srt_path, output_path, crossfade_duration=0.4)
+    cmd_str = " ".join(cmd)
+
+    assert "offset=8.1" in cmd_str, (
+        f"First xfade offset must be 8.1 (8.5 - 0.4); cmd_str fragment: "
+        f"{[s for s in cmd if 'offset' in s]}"
+    )
+    assert "offset=24.4" in cmd_str, (
+        f"Second xfade offset must be 24.4 (8.1 + 16.7 - 0.4); cmd_str fragment: "
+        f"{[s for s in cmd if 'offset' in s]}"
+    )
+    assert "offset=36.3" in cmd_str, (
+        f"Third xfade offset must be 36.3 (24.4 + 12.3 - 0.4); cmd_str fragment: "
+        f"{[s for s in cmd if 'offset' in s]}"
+    )
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Task 5: build_ffmpeg_command — subtitle filter
+# ─────────────────────────────────────────────────────────────────────────────
+
+def test_build_ffmpeg_command_includes_subtitle_filter(tmp_path):
+    """build_ffmpeg_command includes a subtitles= filter with the SRT filename."""
+    card_paths, scenes, srt_path, output_path = _make_ffmpeg_fixtures(tmp_path)
+
+    cmd = build_ffmpeg_command(card_paths, scenes, srt_path, output_path)
+    cmd_str = " ".join(cmd)
+
+    assert "subtitles=" in cmd_str, "Command must include subtitles= filter"
+    assert "captions.srt" in cmd_str, "SRT filename must appear in command"
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Task 5: concat_audio_files — list file and ffmpeg call
+# ─────────────────────────────────────────────────────────────────────────────
+
+def test_concat_audio_files_creates_list_file(tmp_path):
+    """concat_audio_files writes a concat list file and calls ffmpeg concat demuxer."""
+    audio_paths = [tmp_path / f"scene_{i}.mp3" for i in range(3)]
+    output_path = tmp_path / "audio.mp3"
+
+    with patch("subprocess.run") as mock_run:
+        result = concat_audio_files(audio_paths, output_path)
+
+    mock_run.assert_called_once()
+    call_args = mock_run.call_args[0][0]  # the command list passed to subprocess.run
+
+    assert call_args[0] == "ffmpeg", f"First arg must be 'ffmpeg', got {call_args[0]!r}"
+    assert "-f" in call_args, "Command must include -f flag"
+    assert "concat" in call_args, "Command must include 'concat' demuxer"
+    assert "-safe" in call_args, "Command must include -safe flag"
+    assert "0" in call_args, "Command must include -safe 0"
+    assert str(output_path) in call_args, "Output path must be in command"
+    assert result == output_path, "concat_audio_files must return the output_path"
