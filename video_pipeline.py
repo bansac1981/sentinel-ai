@@ -660,6 +660,7 @@ def concat_audio_files(audio_paths: list[Path], output_path: Path) -> Path:
     subprocess.run(
         [
             "ffmpeg",
+            "-y",
             "-f", "concat",
             "-safe", "0",
             "-i", str(list_path),
@@ -764,6 +765,7 @@ def build_ffmpeg_command(
     # ── Assemble full command ─────────────────────────────────────────────────
     cmd = [
         "ffmpeg",
+        "-y",
         *inputs,
         "-filter_complex", filter_complex,
         "-map", "[vout]",
