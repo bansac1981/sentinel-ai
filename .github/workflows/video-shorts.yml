@@ -41,6 +41,18 @@ jobs:
       - name: Install ffmpeg
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
 
+      # Uncomment this step if using Option A (Service Account Key):
+      # - name: Set up GCP credentials
+      #   run: |
+      #     echo "${{ secrets.GOOGLE_APPLICATION_CREDENTIALS_JSON }}" > /tmp/gcp-key.json
+
+      # Uncomment this step if using Option B (Workload Identity Federation):
+      # - name: Authenticate to Google Cloud (WIF)
+      #   uses: google-github-actions/auth@v2
+      #   with:
+      #     workload_identity_provider: ${{ secrets.WIF_PROVIDER }}
+      #     service_account_email: ${{ secrets.WIF_SERVICE_ACCOUNT }}
+
       - name: Generate videos
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
@@ -65,18 +77,6 @@ jobs:
             --voice "${{ github.event.inputs.voice }}" \
             --speaking-rate "${{ github.event.inputs.speaking_rate }}" \
             --output-dir videos/
-
-      # Uncomment this step if using Option A (Service Account Key):
-      # - name: Set up GCP credentials
-      #   run: |
-      #     echo "${{ secrets.GOOGLE_APPLICATION_CREDENTIALS_JSON }}" > /tmp/gcp-key.json
-
-      # Uncomment this step if using Option B (Workload Identity Federation):
-      # - name: Authenticate to Google Cloud (WIF)
-      #   uses: google-github-actions/auth@v2
-      #   with:
-      #     workload_identity_provider: ${{ secrets.WIF_PROVIDER }}
-      #     service_account_email: ${{ secrets.WIF_SERVICE_ACCOUNT }}
 
       - name: Upload video artifacts
         uses: actions/upload-artifact@v4
