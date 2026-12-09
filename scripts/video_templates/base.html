@@ -12,12 +12,17 @@
   <!-- Full-bleed decorative layers (z-index 0, pointer-events: none) -->
   <div class="grid-overlay" aria-hidden="true"></div>
 
-  <!-- Main card content (z-index 1) -->
+  <!-- Main card content — top zone (z-index 1) -->
   <div class="card-content">
     {% block content %}{% endblock %}
   </div>
 
-  <!-- Persistent watermark -->
+  <!-- Bottom branding zone — MITRE/OWASP chips + badges -->
+  <div class="card-bottom">
+    {% block bottom %}{% endblock %}
+  </div>
+
+  <!-- Persistent watermark — bottom right -->
   <div class="watermark" aria-hidden="true">GRID THE GREY</div>
 </body>
 </html>

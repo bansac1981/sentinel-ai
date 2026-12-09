@@ -118,7 +118,7 @@ p  { font-size: 32px; line-height: 1.5; }
 /* ── Watermark ──────────────────────────────────────────────────────────────── */
 .watermark {
   position:   absolute;
-  bottom:     420px;
+  bottom:     120px;
   right:      60px;
   font-size:  36px;
   font-weight: 800;
@@ -126,6 +126,7 @@ p  { font-size: 32px; line-height: 1.5; }
   color:      rgba(255, 59, 59, 0.55);
   text-transform: uppercase;
   user-select: none;
+  z-index:    2;
 }
 
 /* ── Grid Overlay ───────────────────────────────────────────────────────────── */
@@ -145,13 +146,22 @@ p  { font-size: 32px; line-height: 1.5; }
 .card-content {
   position:   relative;
   z-index:    1;
-  height:     calc(100% - 420px);  /* Reserve bottom 420px for burned-in captions */
+  max-height: 750px;   /* Card text stays in top ~40% of 1920px */
   display:    flex;
   flex-direction: column;
   overflow:   hidden;
 }
 
-/* Framework chips at bottom of card content — bigger and more visible */
+/* Bottom branding zone — absolutely positioned at bottom of frame */
+.card-bottom {
+  position:   absolute;
+  bottom:     160px;
+  left:       60px;
+  right:      60px;
+  z-index:    2;
+}
+
+/* Framework chips — bigger and more visible */
 .framework-chip {
   font-size:   26px;
   padding:     10px 24px;

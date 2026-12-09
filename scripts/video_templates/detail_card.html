@@ -87,7 +87,9 @@
   </ul>
 </div>
 
-{# MITRE ATT&CK chips ──────────────────────────────────────────────────── #}
+{% endblock %}
+
+{% block bottom %}
 {% if mitre_techniques %}
 <div>
   <div class="detail-mitre-label">MITRE ATT&amp;CK</div>
@@ -98,5 +100,4 @@
   </div>
 </div>
 {% endif %}
-
 {% endblock %}

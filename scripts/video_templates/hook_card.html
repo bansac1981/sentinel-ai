@@ -77,10 +77,11 @@
 {# Main headline ────────────────────────────────────────────────────────── #}
 <h1 class="hook-headline text-clamp-3">{{ on_screen_text | default('') }}</h1>
 
-{# Threat badge row ─────────────────────────────────────────────────────── #}
+{% endblock %}
+
+{% block bottom %}
 <div class="hook-badge-row">
   <span class="hook-badge-label">Threat level</span>
   <span class="threat-badge {{ level_class }}">{{ threat_level | default('MEDIUM') }}</span>
 </div>
-
 {% endblock %}
