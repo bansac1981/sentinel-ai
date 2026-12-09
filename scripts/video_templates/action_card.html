@@ -1,0 +1,136 @@
+{% extends "base.html" %}
+
+{% block content %}
+{# ── Action Card — Scene 3 ("Why It Matters" / defensive context) ─────────
+   Shows: "DEFEND" header, numbered action items, OWASP chips, red accent line.
+   Context keys consumed: on_screen_text, owasp_categories, threat_level.
+   ──────────────────────────────────────────────────────────────────────── #}
+
+<style>
+  .action-section-label {
+    font-size: 24px;
+    font-weight: 700;
+    letter-spacing: 0.18em;
+    text-transform: uppercase;
+    color: var(--accent-red);
+    margin-bottom: 24px;
+  }
+
+  .action-divider {
+    width: 80px;
+    height: 4px;
+    background: var(--accent-red);
+    border-radius: 2px;
+    margin-bottom: 56px;
+  }
+
+  .action-list {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+    flex: 1;
+    margin-bottom: 56px;
+  }
+
+  .action-list li {
+    display: flex;
+    align-items: flex-start;
+    gap: 28px;
+    font-size: 42px;
+    font-weight: 600;
+    line-height: 1.35;
+    color: var(--text-primary);
+    margin-bottom: 40px;
+    padding-bottom: 40px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .action-list li:last-child {
+    border-bottom: none;
+  }
+
+  .action-number {
+    display:          flex;
+    align-items:      center;
+    justify-content:  center;
+    min-width:        56px;
+    height:           56px;
+    border-radius:    50%;
+    background:       var(--accent-red);
+    color:            #ffffff;
+    font-size:        28px;
+    font-weight:      800;
+    flex-shrink:      0;
+    margin-top:       4px;
+  }
+
+  .action-owasp-label {
+    font-size: 22px;
+    font-weight: 700;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--text-secondary);
+    margin-bottom: 16px;
+  }
+
+  .action-threat-row {
+    margin-top: auto;
+    display: flex;
+    align-items: center;
+    gap: 20px;
+    padding-top: 32px;
+  }
+
+  .action-threat-label {
+    font-size: 24px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--text-secondary);
+  }
+</style>
+
+{# Section header ─────────────────────────────────────────────────────── #}
+<div class="action-section-label">DEFEND</div>
+<div class="action-divider"></div>
+
+{# Numbered action items — split on newlines ────────────────────────────
+   on_screen_text may already contain newlines or periods as separators.  #}
+{% set lines = (on_screen_text | default('') | replace('. ', '\n') | replace('.\n', '\n')).split('\n') %}
+<ol class="action-list" style="flex: 1;">
+  {% set ns = namespace(count=0) %}
+  {% for line in lines %}
+    {% set stripped = line.strip().lstrip('0123456789.-) ') %}
+    {% if stripped and ns.count < 5 %}
+      {% set ns.count = ns.count + 1 %}
+      <li>
+        <span class="action-number">{{ ns.count }}</span>
+        <span class="text-clamp-2">{{ stripped }}</span>
+      </li>
+    {% endif %}
+  {% endfor %}
+</ol>
+
+{# Red accent line ────────────────────────────────────────────────────── #}
+<hr class="accent-line" />
+
+{# OWASP chips ────────────────────────────────────────────────────────── #}
+{% if owasp_categories %}
+<div>
+  <div class="action-owasp-label">OWASP LLM</div>
+  <div class="chips-row">
+    {% for cat in owasp_categories[:3] %}
+      <span class="framework-chip">{{ cat }}</span>
+    {% endfor %}
+  </div>
+</div>
+{% endif %}
+
+{# Threat level badge ─────────────────────────────────────────────────── #}
+{% set level_class = (threat_level | default('medium') | lower) %}
+<div class="action-threat-row">
+  <span class="action-threat-label">Severity</span>
+  <span class="threat-badge {{ level_class }}">{{ threat_level | default('MEDIUM') }}</span>
+</div>
+
+{% endblock %}

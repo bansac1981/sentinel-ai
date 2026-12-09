@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=1080, initial-scale=1.0" />
+  <title>Grid the Grey — Video Card</title>
+  <style>
+    {% include 'brand.css' %}
+  </style>
+</head>
+<body>
+  <!-- Full-bleed decorative layers (z-index 0, pointer-events: none) -->
+  <div class="grid-overlay" aria-hidden="true"></div>
+
+  <!-- Main card content (z-index 1) -->
+  <div class="card-content">
+    {% block content %}{% endblock %}
+  </div>
+
+  <!-- Persistent watermark -->
+  <div class="watermark" aria-hidden="true">GRID THE GREY</div>
+</body>
+</html>

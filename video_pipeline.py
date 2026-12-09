@@ -1,0 +1,1052 @@
+#!/usr/bin/env python3
+"""
+Grid the Grey — Shorts Video Pipeline
+======================================
+Generates short-form video content (script → audio → frames → video)
+from Hugo blog articles.
+
+Task 1: Article Loader + Frontmatter Parser
+-------------------------------------------
+Loads Hugo markdown files and parses their YAML frontmatter into structured
+dicts consumed by later pipeline stages.
+
+Task 2: Script Generator (Claude Sonnet)
+-----------------------------------------
+Calls the Claude API to generate a 4-scene narration script as JSON.
+
+Usage (later tasks will add more):
+    python video_pipeline.py --slug <article-slug>
+
+Environment variables:
+    POSTS_DIR           — path to Hugo posts directory (default: hugo-site/content/posts)
+    SITE_URL            — base site URL (default: https://gridthegrey.com)
+    ANTHROPIC_API_KEY   — Anthropic API key
+    VIDEO_CLAUDE_MODEL  — Claude model to use (default: claude-sonnet-4-6)
+"""
+
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+try:
+    import anthropic as _anthropic
+except ImportError:  # pragma: no cover — only absent in dev without Anthropic SDK
+    _anthropic = None  # type: ignore[assignment]
+
+try:
+    from google.cloud import texttospeech
+except ImportError:  # pragma: no cover — only absent in dev without GCP SDK
+    texttospeech = None  # type: ignore[assignment]
+
+try:
+    from playwright.sync_api import sync_playwright
+    HAS_PLAYWRIGHT = True
+except ImportError:  # pragma: no cover — Playwright absent in dev; available in CI
+    sync_playwright = None  # type: ignore[assignment,misc]
+    HAS_PLAYWRIGHT = False
+
+from jinja2 import Environment, FileSystemLoader
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Config
+# ─────────────────────────────────────────────────────────────────────────────
+
+SITE_URL           = os.getenv("SITE_URL", "https://gridthegrey.com")
+POSTS_DIR          = Path(os.getenv("POSTS_DIR", str(Path(__file__).parent / "hugo-site" / "content" / "posts")))
+VIDEO_CLAUDE_MODEL = os.getenv("VIDEO_CLAUDE_MODEL", "claude-sonnet-4-6")
+TTS_VOICE          = os.getenv("TTS_VOICE", "en-US-Neural2-D")
+TTS_SPEAKING_RATE  = float(os.getenv("TTS_SPEAKING_RATE", "1.05"))
+TEMPLATES_DIR      = Path(__file__).parent / "scripts" / "video_templates"
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Article Loader
+# ─────────────────────────────────────────────────────────────────────────────
+
+def find_article_by_slug(slug: str, posts_dir: Path) -> Path | None:
+    """Return the Path for the Hugo post whose filename ends with -{slug}.md.
+
+    Args:
+        slug:      The article slug, e.g. "ai-agents-leak-credentials".
+        posts_dir: Directory containing Hugo markdown posts.
+
+    Returns:
+        Matching Path, or None if no file matches.
+    """
+    matches = list(posts_dir.glob(f"*-{slug}.md"))
+    return matches[0] if matches else None
+
+
+def load_article(slug: str, posts_dir: Path) -> dict:
+    """Load a Hugo article and return its frontmatter as a structured dict.
+
+    Parses the YAML frontmatter between the first pair of ``---`` delimiters
+    using regex helpers that follow the same pattern as ``newsletter_digest.py``.
+
+    Args:
+        slug:      The article slug, e.g. "ai-agents-leak-credentials".
+        posts_dir: Directory containing Hugo markdown posts.
+
+    Returns:
+        Dict with keys:
+            title, summary, tldr_what, tldr_who_at_risk, tldr_actions,
+            threat_level, categories, tags, mitre_techniques, owasp_categories,
+            source, source_url, article_url, slug, date.
+
+        Scalar fields missing from frontmatter default to "".
+        List fields missing from frontmatter default to [].
+
+    Raises:
+        FileNotFoundError: If no article matching slug exists in posts_dir.
+    """
+    path = find_article_by_slug(slug, posts_dir)
+    if path is None:
+        raise FileNotFoundError(f"No article found for slug: {slug!r} in {posts_dir}")
+
+    text = path.read_text(encoding="utf-8")
+
+    # Extract the raw frontmatter block
+    m = re.match(r"^---\s*\n(.*?)\n---", text, re.DOTALL)
+    raw = m.group(1) if m else ""
+
+    def _get(key: str) -> str:
+        """Extract a scalar string value from the raw frontmatter."""
+        p = re.search(rf"^{key}:\s*(.+)$", raw, re.MULTILINE)
+        return p.group(1).strip().strip('"').strip("'") if p else ""
+
+    def _get_list(key: str) -> list[str]:
+        """Extract a YAML list value from the raw frontmatter.
+
+        Handles both inline format:  key: ["a", "b"]
+        and block format:            key:
+                                       - a
+                                       - b
+        """
+        # Inline list: key: ["item1", "item2"]
+        inline = re.search(rf"^{key}:\s*\[(.+?)\]", raw, re.MULTILINE)
+        if inline:
+            return [
+                x.strip().strip('"').strip("'")
+                for x in inline.group(1).split(",")
+                if x.strip().strip('"').strip("'")
+            ]
+        # Block list:
+        # key:
+        #   - item1
+        #   - item2
+        block = re.findall(rf"^{key}:\s*\n((?:\s+-\s+.+\n?)+)", raw, re.MULTILINE)
+        if block:
+            return [
+                re.sub(r'^\s+-\s+"?(.+?)"?\s*$', r'\1', line)
+                for line in block[0].splitlines()
+                if line.strip()
+            ]
+        return []
+
+    # Slug: prefer frontmatter value, fall back to the caller-supplied slug
+    frontmatter_slug = _get("slug") or slug
+
+    return {
+        "title":             _get("title"),
+        "summary":           _get("summary"),
+        "tldr_what":         _get("tldr_what"),
+        "tldr_who_at_risk":  _get("tldr_who_at_risk"),
+        "tldr_actions":      _get_list("tldr_actions"),
+        "threat_level":      _get("threat_level"),
+        "categories":        _get_list("categories"),
+        "tags":              _get_list("tags"),
+        "mitre_techniques":  _get_list("mitre_techniques"),
+        "owasp_categories":  _get_list("owasp_categories"),
+        "source":            _get("source"),
+        "source_url":        _get("source_url"),
+        "article_url":       f"{SITE_URL}/posts/{frontmatter_slug}/",
+        "slug":              frontmatter_slug,
+        "date":              _get("date"),
+    }
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Script Generator
+# ─────────────────────────────────────────────────────────────────────────────
+
+def build_video_system_prompt() -> str:
+    """Return the system prompt for the Claude Sonnet script generator.
+
+    Instructs Claude to act as a cybersecurity video scriptwriter for Grid the
+    Grey, produce a strictly-formatted JSON response with 4 scenes, keep total
+    narration under 150 words, include the article URL in social copy, etc.
+
+    Returns:
+        A string containing the full system prompt.
+    """
+    return (
+        "You are a cybersecurity video scriptwriter for Grid the Grey, a channel "
+        "that distills complex cybersecurity news into sharp, 60-second shorts.\n\n"
+        "Your task: given article metadata, produce a 4-scene narration script "
+        "as a single valid JSON object — no prose, no markdown, no explanation.\n\n"
+        "Output schema (strict):\n"
+        "{\n"
+        '  "scenes": [\n'
+        "    {\n"
+        '      "scene": "<scene name>",\n'
+        '      "narration": "<spoken narration for this scene>",\n'
+        '      "on_screen_text": "<punchy text shown on screen, max 3 lines>",\n'
+        '      "visual_keywords": ["<keyword>", ...]\n'
+        "    }\n"
+        "  ],\n"
+        '  "youtube_title": "<under 70 chars, power words, no clickbait>",\n'
+        '  "youtube_description": "<2-3 sentences + article URL>",\n'
+        '  "youtube_tags": ["<tag>", ...],\n'
+        '  "linkedin_post": "<engaging post with article URL and hashtags>"\n'
+        "}\n\n"
+        "Rules:\n"
+        "- Exactly 4 scenes: Hook, What Happened, Why It Matters, What To Do.\n"
+        "- Hook: open with a compelling question or bold claim — the first 3 seconds matter.\n"
+        "- Total narration across all scenes: under 150 words (~60 seconds at TTS pace).\n"
+        "- on_screen_text: punchy and scannable, maximum 3 lines per scene.\n"
+        "- youtube_title: under 70 characters, include power words, avoid misleading claims.\n"
+        "- Include the article_url in both youtube_description and linkedin_post.\n"
+        "- Output ONLY the JSON object. Do not wrap it in markdown fences."
+    )
+
+
+def generate_script(article: dict, client, model: str) -> dict:
+    """Call Claude to generate a 4-scene narration script for a short-form video.
+
+    Builds a user message from the article metadata, calls the Claude API using
+    the same pattern as pipeline.py, strips any markdown fences from the response,
+    parses the JSON, and retries once on json.JSONDecodeError.
+
+    Args:
+        article: Dict returned by load_article() with keys: title, summary,
+                 tldr_what, tldr_who_at_risk, tldr_actions, threat_level,
+                 categories, tags, mitre_techniques, owasp_categories,
+                 source, source_url, article_url, slug, date.
+        client:  An anthropic.Anthropic client instance.
+        model:   Claude model identifier string.
+
+    Returns:
+        Dict with keys:
+            scenes (list of 4 dicts: scene, narration, on_screen_text, visual_keywords),
+            youtube_title (str), youtube_description (str),
+            youtube_tags (list[str]), linkedin_post (str).
+
+    Raises:
+        ValueError: If the API returns malformed JSON on both the initial
+                    attempt and the single retry.
+    """
+    system_prompt = build_video_system_prompt()
+
+    tldr_actions_str = "\n".join(f"  - {a}" for a in article.get("tldr_actions", []))
+    mitre_str = ", ".join(article.get("mitre_techniques", [])) or "N/A"
+    owasp_str = ", ".join(article.get("owasp_categories", [])) or "N/A"
+    tags_str = ", ".join(article.get("tags", [])) or "N/A"
+
+    user_msg = (
+        f"Title: {article.get('title', '')}\n"
+        f"Date: {article.get('date', '')}\n"
+        f"Threat Level: {article.get('threat_level', '')}\n"
+        f"Source: {article.get('source', '')} — {article.get('source_url', '')}\n"
+        f"Article URL: {article.get('article_url', '')}\n\n"
+        f"Summary: {article.get('summary', '')}\n\n"
+        f"TL;DR — What: {article.get('tldr_what', '')}\n"
+        f"TL;DR — Who's at risk: {article.get('tldr_who_at_risk', '')}\n"
+        f"TL;DR — Actions:\n{tldr_actions_str}\n\n"
+        f"MITRE ATT&CK techniques: {mitre_str}\n"
+        f"OWASP categories: {owasp_str}\n"
+        f"Tags: {tags_str}\n\n"
+        "Generate the 4-scene video script JSON now."
+    )
+
+    def _call_and_parse() -> dict:
+        response = client.messages.create(
+            model=model,
+            max_tokens=2048,
+            system=system_prompt,
+            messages=[{"role": "user", "content": user_msg}],
+        )
+        raw = response.content[0].text.strip()
+        raw = re.sub(r"^```(?:json)?\s*", "", raw)
+        raw = re.sub(r"\s*```$", "", raw)
+        result = json.loads(raw)
+        # Validate structure
+        if "scenes" not in result:
+            raise ValueError("generate_script: response missing 'scenes' key")
+        if len(result.get("scenes", [])) != 4:
+            raise ValueError(f"generate_script: expected 4 scenes, got {len(result.get('scenes', []))}")
+        for i, scene in enumerate(result["scenes"]):
+            for key in ("narration", "on_screen_text"):
+                if key not in scene:
+                    raise ValueError(f"generate_script: scene {i} missing '{key}'")
+        return result
+
+    try:
+        return _call_and_parse()
+    except json.JSONDecodeError:
+        pass  # retry once
+
+    try:
+        return _call_and_parse()
+    except json.JSONDecodeError as exc:
+        raise ValueError(
+            f"generate_script: Claude returned malformed JSON on both attempts. "
+            f"JSONDecodeError: {exc}"
+        ) from exc
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Audio Pipeline (Task 3): TTS + Duration + Captions
+# ─────────────────────────────────────────────────────────────────────────────
+
+def clamp_scene_duration(duration: float, min_sec: float = 3.0, max_sec: float = 25.0) -> float:
+    """Clamp a scene duration to [min_sec, max_sec].
+
+    Audio is the master clock; extreme durations (too short from silence, too
+    long from a runaway TTS) are clamped so downstream frame / video stages
+    always receive a sane value.
+
+    Args:
+        duration: Raw scene duration in seconds.
+        min_sec:  Minimum allowed duration (default 3.0).
+        max_sec:  Maximum allowed duration (default 25.0).
+
+    Returns:
+        Clamped duration in seconds.
+    """
+    return max(min_sec, min(max_sec, duration))
+
+
+def measure_audio_duration(audio_path: Path) -> float:
+    """Return the duration of an audio file in seconds using ffprobe.
+
+    Args:
+        audio_path: Path to the audio file (MP3, WAV, etc.).
+
+    Returns:
+        Duration in seconds as a float.
+
+    Raises:
+        subprocess.CalledProcessError: If ffprobe exits with a non-zero status.
+        KeyError / ValueError: If the ffprobe output is malformed.
+    """
+    result = subprocess.run(
+        [
+            "ffprobe",
+            "-v", "quiet",
+            "-print_format", "json",
+            "-show_format",
+            str(audio_path),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    data = json.loads(result.stdout)
+    return float(data["format"]["duration"])
+
+
+def generate_scene_audio(
+    scenes: list[dict],
+    output_dir: Path,
+    voice: str = TTS_VOICE,
+    speaking_rate: float = TTS_SPEAKING_RATE,
+) -> list[dict]:
+    """Generate an MP3 file for each scene using Google Cloud TTS, then measure
+    its duration via ffprobe.
+
+    For each scene a file named ``scene_{i}.mp3`` is written to *output_dir*.
+    The scene dict is updated (a copy is not made — the original dict gains the
+    new keys) with:
+      - ``audio_path`` (Path): absolute path to the MP3 file.
+      - ``audio_duration_sec`` (float): clamped duration in seconds.
+
+    Args:
+        scenes:        List of scene dicts, each with at least a ``narration``
+                       key (str).
+        output_dir:    Directory in which to write the MP3 files.  Must exist.
+        voice:         Google Cloud TTS voice name (e.g. "en-US-Neural2-D").
+        speaking_rate: TTS speaking rate multiplier (1.0 = normal).
+
+    Returns:
+        The same list with ``audio_path`` and ``audio_duration_sec`` added to
+        each dict.
+    """
+    if texttospeech is None:
+        raise ImportError(
+            "google-cloud-texttospeech is required. "
+            "Install with: pip install google-cloud-texttospeech"
+        )
+    tts_client = texttospeech.TextToSpeechClient()
+
+    for i, scene in enumerate(scenes):
+        narration_text = scene.get("narration", "")
+        synthesis_input = texttospeech.SynthesisInput(text=narration_text)
+        voice_params = texttospeech.VoiceSelectionParams(
+            language_code="en-US",
+            name=voice,
+        )
+        audio_config = texttospeech.AudioConfig(
+            audio_encoding=texttospeech.AudioEncoding.MP3,
+            speaking_rate=speaking_rate,
+        )
+        response = tts_client.synthesize_speech(
+            input=synthesis_input,
+            voice=voice_params,
+            audio_config=audio_config,
+        )
+
+        audio_path = output_dir / f"scene_{i}.mp3"
+        audio_path.write_bytes(response.audio_content)
+
+        raw_duration = measure_audio_duration(audio_path)
+        scene["audio_path"] = audio_path
+        scene["audio_duration_sec"] = clamp_scene_duration(raw_duration)
+
+    return scenes
+
+
+def _seconds_to_srt_timestamp(total_seconds: float) -> str:
+    """Convert a float seconds value to SRT timestamp format HH:MM:SS,mmm."""
+    total_ms = round(total_seconds * 1000)
+    ms = total_ms % 1000
+    total_s = total_ms // 1000
+    secs = total_s % 60
+    total_m = total_s // 60
+    mins = total_m % 60
+    hours = total_m // 60
+    return f"{hours:02d}:{mins:02d}:{secs:02d},{ms:03d}"
+
+
+def generate_srt_captions(scenes: list[dict]) -> str:
+    """Generate an SRT-formatted caption string from a list of scenes.
+
+    Each scene with a non-empty ``narration`` produces one SRT entry.  Scenes
+    with empty narration are skipped.  Timestamps are cumulative, derived from
+    the ``audio_duration_sec`` field of each scene (clamped durations).
+
+    Args:
+        scenes: List of scene dicts.  Each must have:
+                  - ``narration`` (str): spoken text for the caption.
+                  - ``audio_duration_sec`` (float): scene duration in seconds.
+
+    Returns:
+        SRT formatted string ready to be written to a ``.srt`` file.
+    """
+    lines: list[str] = []
+    seq = 1
+    offset = 0.0
+
+    for scene in scenes:
+        narration = scene.get("narration", "").strip()
+        duration = scene.get("audio_duration_sec", 0.0)
+
+        if not narration:
+            # Advance clock but skip the caption entry
+            offset += duration
+            continue
+
+        start_ts = _seconds_to_srt_timestamp(offset)
+        end_ts = _seconds_to_srt_timestamp(offset + duration)
+
+        lines.append(str(seq))
+        lines.append(f"{start_ts} --> {end_ts}")
+        lines.append(narration)
+        lines.append("")  # blank line between entries
+
+        seq += 1
+        offset += duration
+
+    return "\n".join(lines)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Scene Card Renderer (Task 4): HTML Templates + Playwright PNG Rendering
+# ─────────────────────────────────────────────────────────────────────────────
+
+#: Maps lower-cased scene names (from generate_script output) to their
+#: Jinja2 template file names.  Positional fallback covers any unlisted names.
+_SCENE_TEMPLATE_MAP: dict[str, str] = {
+    "hook":             "hook_card.html",
+    "what happened":    "detail_card.html",
+    "why it matters":   "action_card.html",
+    "what to do":       "cta_card.html",
+}
+
+#: Positional fallback when the scene name is not in _SCENE_TEMPLATE_MAP.
+_SCENE_TEMPLATES_BY_INDEX = [
+    "hook_card.html",
+    "detail_card.html",
+    "action_card.html",
+    "cta_card.html",
+]
+
+
+def build_scene_context(scene: dict, article: dict) -> dict:
+    """Merge a scene dict with article metadata to produce a Jinja2 template context.
+
+    All optional fields are given safe defaults so templates never need to guard
+    against missing keys — only the ``{% if %}`` guards for conditional display
+    need to be retained.
+
+    Args:
+        scene:   A scene dict from ``generate_script()["scenes"]``, with keys:
+                 scene, narration, on_screen_text, visual_keywords.
+        article: A dict returned by ``load_article()``, with keys: title,
+                 threat_level, categories, mitre_techniques, owasp_categories,
+                 source, article_url, slug, date, etc.
+
+    Returns:
+        A flat dict combining all scene keys with all article keys.  Defaults:
+        - ``threat_level``      → "MEDIUM"
+        - ``mitre_techniques``  → []
+        - ``owasp_categories``  → []
+        - ``categories``        → []
+        - ``tags``              → []
+        - ``tldr_actions``      → []
+        - ``visual_keywords``   → []
+        All other missing scalar fields default to "".
+    """
+    # Start with article fields (all optional fields defaulted)
+    ctx: dict = {
+        "title":            article.get("title", ""),
+        "summary":          article.get("summary", ""),
+        "threat_level":     article.get("threat_level", "") or "MEDIUM",
+        "categories":       article.get("categories") or [],
+        "tags":             article.get("tags") or [],
+        "mitre_techniques": article.get("mitre_techniques") or [],
+        "owasp_categories": article.get("owasp_categories") or [],
+        "tldr_actions":     article.get("tldr_actions") or [],
+        "source":           article.get("source", ""),
+        "source_url":       article.get("source_url", ""),
+        "article_url":      article.get("article_url", ""),
+        "slug":             article.get("slug", ""),
+        "date":             article.get("date", ""),
+    }
+
+    # Overlay scene fields (scene-level values win over article where both exist)
+    ctx.update({
+        "scene":          scene.get("scene", ""),
+        "narration":      scene.get("narration", ""),
+        "on_screen_text": scene.get("on_screen_text", ""),
+        "visual_keywords": scene.get("visual_keywords") or [],
+    })
+
+    return ctx
+
+
+def render_html_to_png(
+    html_content: str,
+    output_path: Path,
+    width: int = 1080,
+    height: int = 1920,
+) -> Path:
+    """Render an HTML string to a PNG file via Playwright Chromium.
+
+    Launches a headless Chromium browser, creates a viewport of *width* ×
+    *height* pixels, sets the page content to *html_content*, and takes a full-
+    page screenshot saved as a PNG at *output_path*.
+
+    Args:
+        html_content: Fully-rendered HTML string (must include all CSS inline;
+                      external CSS will not load because Playwright receives a
+                      string, not a URL).
+        output_path:  Destination path for the PNG file.  Parent directory must
+                      exist.
+        width:        Viewport width in pixels (default 1080).
+        height:       Viewport height in pixels (default 1920).
+
+    Returns:
+        *output_path* on success.
+
+    Raises:
+        ImportError: If Playwright is not installed (``HAS_PLAYWRIGHT`` is False).
+    """
+    if not HAS_PLAYWRIGHT:
+        raise ImportError(
+            "playwright is required for render_html_to_png. "
+            "Install with: pip install playwright && playwright install chromium"
+        )
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        try:
+            page = browser.new_page(viewport={"width": width, "height": height})
+            page.set_content(html_content, wait_until="networkidle")
+            page.screenshot(path=str(output_path), type="png", full_page=False)
+        finally:
+            browser.close()
+
+    return output_path
+
+
+def render_scene_cards(
+    script: dict,
+    article: dict,
+    output_dir: Path,
+) -> list[Path]:
+    """Render each scene in *script* to a PNG card using its HTML template.
+
+    For every scene dict in ``script["scenes"]``:
+      1. Builds a Jinja2 template context via ``build_scene_context``.
+      2. Selects the appropriate card template (by scene name, with positional
+         fallback).
+      3. Renders the template to an HTML string (with ``brand.css`` inlined via
+         Jinja2 ``{% include %}``.
+      4. Writes a PNG via ``render_html_to_png``.
+
+    Output files are named ``scene_0.png``, ``scene_1.png``, … in *output_dir*.
+
+    Args:
+        script:     Dict returned by ``generate_script()``, must contain a
+                    ``"scenes"`` key with a list of scene dicts.
+        article:    Dict returned by ``load_article()``.
+        output_dir: Directory in which to write PNG files.  Must exist.
+
+    Returns:
+        List of ``Path`` objects for the written PNG files, in scene order.
+
+    Raises:
+        ImportError: If Playwright is not installed (``HAS_PLAYWRIGHT`` is False).
+                     Raised immediately before any Jinja2 work is done.
+    """
+    if not HAS_PLAYWRIGHT:
+        raise ImportError(
+            "playwright is required for card rendering. "
+            "Install with: pip install playwright && playwright install chromium"
+        )
+
+    env = Environment(
+        loader=FileSystemLoader(str(TEMPLATES_DIR)),
+        autoescape=True,
+    )
+
+    output_paths: list[Path] = []
+
+    for i, scene in enumerate(script.get("scenes", [])):
+        # Select template by name or positional fallback
+        scene_name = scene.get("scene", "").lower().strip()
+        template_name = _SCENE_TEMPLATE_MAP.get(
+            scene_name,
+            _SCENE_TEMPLATES_BY_INDEX[i] if i < len(_SCENE_TEMPLATES_BY_INDEX) else "detail_card.html",
+        )
+
+        tmpl = env.get_template(template_name)
+        ctx = build_scene_context(scene, article)
+        html_content = tmpl.render(**ctx)
+
+        output_path = output_dir / f"scene_{i}.png"
+        render_html_to_png(html_content, output_path)
+        output_paths.append(output_path)
+
+    return output_paths
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# FFmpeg Video Assembler (Task 5): Audio Concat + Video Assembly
+# ─────────────────────────────────────────────────────────────────────────────
+
+def concat_audio_files(audio_paths: list[Path], output_path: Path) -> Path:
+    """Concatenate a list of audio files into a single file via the ffmpeg concat demuxer.
+
+    Writes an ffmpeg concat list file (``audio_list.txt``) in the same directory
+    as *output_path*, then runs::
+
+        ffmpeg -f concat -safe 0 -i list.txt -c copy output.mp3
+
+    Args:
+        audio_paths: Ordered list of audio file paths to concatenate.
+        output_path: Destination path for the concatenated audio.
+
+    Returns:
+        *output_path* on success.
+
+    Raises:
+        subprocess.CalledProcessError: If ffmpeg exits with a non-zero status.
+    """
+    list_path = output_path.parent / "audio_list.txt"
+    with list_path.open("w", encoding="utf-8") as fh:
+        for p in audio_paths:
+            fh.write(f"file '{p}'\n")
+
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-f", "concat",
+            "-safe", "0",
+            "-i", str(list_path),
+            "-c", "copy",
+            str(output_path),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    return output_path
+
+
+def build_ffmpeg_command(
+    card_paths: list[Path],
+    scenes: list[dict],
+    srt_path: Path,
+    output_path: Path,
+    crossfade_duration: float = 0.4,
+    audio_path: Path | None = None,
+) -> list[str]:
+    """Build an ffmpeg command list that stitches scene card PNGs into an MP4.
+
+    For each scene card:
+      1. Adds a ``-loop 1 -t {duration} -i {card_path}`` input.
+      2. Applies a slow zoompan filter (``zoompan``) to simulate motion.
+      3. Chains ``xfade`` crossfade transitions between adjacent scenes.
+      4. Burns in subtitles via the ``subtitles=`` filter.
+      5. Mixes in a pre-concatenated audio track.
+
+    Crossfade offset formula (each crossfade eats into both adjacent scenes)::
+
+        offset[i] = sum(durations[:i+1]) - (i+1) * crossfade_duration
+
+    Args:
+        card_paths:         Ordered list of PNG scene card paths.
+        scenes:             Scene dicts, each with an ``audio_duration_sec`` float.
+        srt_path:           Path to the SRT captions file for subtitle burn-in.
+        output_path:        Destination path for the assembled MP4.
+        crossfade_duration: Duration of each xfade crossfade in seconds (default 0.4).
+        audio_path:         Path to the pre-concatenated audio file.  Defaults to
+                            ``output_path.parent / "audio.mp3"`` when not supplied.
+
+    Returns:
+        A list of strings suitable for passing directly to ``subprocess.run``.
+    """
+    n = len(card_paths)
+    durations = [scene["audio_duration_sec"] for scene in scenes]
+
+    # ── Inputs ───────────────────────────────────────────────────────────────
+    # One still-image input per scene card
+    inputs: list[str] = []
+    for card, dur in zip(card_paths, durations):
+        inputs += ["-loop", "1", "-t", str(dur), "-i", str(card)]
+
+    # Concat audio — caller passes the path; fall back to conventional location
+    _audio_path = audio_path if audio_path is not None else output_path.parent / "audio.mp3"
+    inputs += ["-i", str(_audio_path)]
+    audio_input_idx = n  # 0-indexed: n image inputs come first
+
+    # ── filter_complex ────────────────────────────────────────────────────────
+    filters: list[str] = []
+
+    # 1. Zoompan per scene
+    for i, dur in enumerate(durations):
+        frames = int(dur * 30)  # fps=30
+        zp = (
+            f"[{i}:v]zoompan=z='min(zoom+0.0005,1.15)':d={frames}:"
+            f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=1080x1920:fps=30[v{i}]"
+        )
+        filters.append(zp)
+
+    # 2. Xfade chain between adjacent zoompan outputs
+    # offset[i] = sum(durations[0:i+1]) - (i+1) * crossfade_duration
+    for i in range(n - 1):
+        offset = round(sum(durations[: i + 1]) - (i + 1) * crossfade_duration, 4)
+        left = f"[v0]" if i == 0 else f"[x{i - 1}]"
+        right = f"[v{i + 1}]"
+        out = f"[x{i}]"
+        xf = (
+            f"{left}{right}xfade=transition=fadeblack:"
+            f"duration={crossfade_duration}:offset={offset}{out}"
+        )
+        filters.append(xf)
+
+    # 3. Subtitle burn-in on the final xfade output
+    last_out = f"[x{n - 2}]"
+    # ffmpeg expects forward slashes; escape colons for the drive letter on Windows
+    srt_escaped = str(srt_path).replace("\\", "/")
+    # Escape the colon in Windows drive letters (e.g. "C:/..." → "C\:/...")
+    if len(srt_escaped) >= 2 and srt_escaped[1] == ":":
+        srt_escaped = srt_escaped[0] + "\\:" + srt_escaped[2:]
+    sub_filter = (
+        f"{last_out}subtitles={srt_escaped}:"
+        f"force_style='FontSize=24,PrimaryColour=&H00FFFFFF,"
+        f"OutlineColour=&H00000000,Outline=2,Alignment=2,MarginV=120'[vout]"
+    )
+    filters.append(sub_filter)
+
+    filter_complex = ";".join(filters)
+
+    # ── Assemble full command ─────────────────────────────────────────────────
+    cmd = [
+        "ffmpeg",
+        "-y",
+        *inputs,
+        "-filter_complex", filter_complex,
+        "-map", "[vout]",
+        "-map", f"{audio_input_idx}:a",
+        "-c:v", "libx264",
+        "-preset", "medium",
+        "-crf", "23",
+        "-c:a", "aac",
+        "-b:a", "128k",
+        "-movflags", "+faststart",
+        str(output_path),
+    ]
+    return cmd
+
+
+def assemble_video(
+    card_paths: list[Path],
+    scenes: list[dict],
+    srt_path: Path,
+    output_path: Path,
+    crossfade_duration: float = 0.4,
+) -> Path:
+    """Assemble a final MP4 by concatenating scene audio then running ffmpeg.
+
+    Orchestrates the full video assembly:
+      1. Concatenates scene MP3s via :func:`concat_audio_files` →
+         ``{output_path.parent}/audio.mp3``.
+      2. Builds the ffmpeg command via :func:`build_ffmpeg_command`.
+      3. Runs ffmpeg with ``subprocess.run(..., check=True)``.
+
+    Args:
+        card_paths:         Ordered list of PNG scene card paths (from Task 4).
+        scenes:             Scene dicts with ``audio_path`` (Path) and
+                            ``audio_duration_sec`` (float) keys (from Task 3).
+        srt_path:           Path to the SRT captions file (from Task 3).
+        output_path:        Destination path for the assembled MP4.
+        crossfade_duration: Duration of each xfade crossfade in seconds (default 0.4).
+
+    Returns:
+        *output_path* on success.
+
+    Raises:
+        subprocess.CalledProcessError: If ffmpeg exits with a non-zero status.
+    """
+    audio_paths = [scene["audio_path"] for scene in scenes]
+    concat_audio_path = scenes[0]["audio_path"].parent / "audio.mp3"
+    concat_audio_files(audio_paths, concat_audio_path)
+
+    cmd = build_ffmpeg_command(card_paths, scenes, srt_path, output_path, crossfade_duration, concat_audio_path)
+    subprocess.run(cmd, check=True, capture_output=True)
+
+    return output_path
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Main Orchestrator (Task 6)
+# ─────────────────────────────────────────────────────────────────────────────
+
+def process_article(
+    slug: str,
+    output_dir: Path,
+    posts_dir: Path,
+    voice: str = TTS_VOICE,
+    speaking_rate: float = TTS_SPEAKING_RATE,
+    model: str = VIDEO_CLAUDE_MODEL,
+) -> dict:
+    """Run the full video pipeline for one article slug.
+
+    Orchestrates:
+      1. Load article from Hugo posts directory.
+      2. Generate 4-scene narration script via Claude.
+      3. Synthesise per-scene MP3 audio and measure durations.
+      4. Write SRT captions file.
+      5. Render scene card PNGs via Playwright.
+      6. Assemble MP4 via ffmpeg (concatenates audio internally).
+      7. Write metadata JSON to output_dir.
+      8. Clean up temporary working directory (success only; left intact on failure for debugging).
+
+    Args:
+        slug:          Hugo article slug.
+        output_dir:    Directory for final outputs (MP4 + metadata JSON).
+        posts_dir:     Directory containing Hugo markdown posts.
+        voice:         Google Cloud TTS voice name.
+        speaking_rate: TTS speaking rate multiplier.
+        model:         Claude model identifier.
+
+    Returns:
+        Dict with:
+          ``video_path`` (Path): path to the assembled MP4.
+          ``metadata`` (dict): youtube_title, youtube_description,
+                               youtube_tags, linkedin_post.
+          ``total_duration_sec`` (float): sum of all scene audio durations.
+
+    Raises:
+        FileNotFoundError: If the article slug is not found in posts_dir.
+        ImportError:       If the Anthropic SDK is not installed.
+        ImportError:       If google-cloud-texttospeech is not installed.
+        ImportError:       If playwright is not installed.
+        subprocess.CalledProcessError: If ffmpeg or ffprobe fail.
+    """
+    if _anthropic is None:
+        raise ImportError(
+            "anthropic SDK is required. Install with: pip install anthropic"
+        )
+
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    # ── 1. Load article ───────────────────────────────────────────────────────
+    print(f"[video_pipeline] Loading article: {slug!r}", file=sys.stderr)
+    article = load_article(slug, Path(posts_dir))
+    print(f"[video_pipeline]   Title: {article['title']!r}", file=sys.stderr)
+
+    # ── 2. Generate script ────────────────────────────────────────────────────
+    print("[video_pipeline] Generating script …", file=sys.stderr)
+    client = _anthropic.Anthropic()
+    script = generate_script(article, client, model)
+    print(f"[video_pipeline]   YouTube title: {script['youtube_title']!r}", file=sys.stderr)
+
+    # Use a temp dir for all intermediate artefacts
+    work_dir = Path(tempfile.mkdtemp(prefix=f"vp_{slug}_"))
+
+    try:
+        # ── 3. Synthesise audio ───────────────────────────────────────────────
+        print("[video_pipeline] Generating scene audio …", file=sys.stderr)
+        scenes = generate_scene_audio(script["scenes"], work_dir, voice, speaking_rate)
+        total_duration = sum(s["audio_duration_sec"] for s in scenes)
+        print(f"[video_pipeline]   Total duration: {total_duration:.1f}s", file=sys.stderr)
+
+        # ── 4. Write SRT captions ─────────────────────────────────────────────
+        print("[video_pipeline] Writing captions …", file=sys.stderr)
+        srt_content = generate_srt_captions(scenes)
+        srt_path = work_dir / "captions.srt"
+        srt_path.write_text(srt_content, encoding="utf-8")
+
+        # ── 5. Render scene card PNGs ─────────────────────────────────────────
+        print("[video_pipeline] Rendering scene cards …", file=sys.stderr)
+        card_paths = render_scene_cards(script, article, work_dir)
+
+        # ── 6. Assemble MP4 ───────────────────────────────────────────────────
+        print("[video_pipeline] Assembling video …", file=sys.stderr)
+        output_path = output_dir / f"{slug}.mp4"
+        assemble_video(card_paths, scenes, srt_path, output_path)
+        print(f"[video_pipeline]   Video written: {output_path}", file=sys.stderr)
+
+        # ── 7. Write metadata JSON ────────────────────────────────────────────
+        metadata = {
+            "youtube_title":       script.get("youtube_title", ""),
+            "youtube_description": script.get("youtube_description", ""),
+            "youtube_tags":        script.get("youtube_tags", []),
+            "linkedin_post":       script.get("linkedin_post", ""),
+        }
+        metadata_path = output_dir / f"{slug}_metadata.json"
+        metadata_path.write_text(
+            json.dumps(metadata, indent=2, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        print(f"[video_pipeline]   Metadata written: {metadata_path}", file=sys.stderr)
+
+    except Exception:
+        # Leave work_dir intact on failure so the caller can inspect artefacts.
+        raise
+
+    # ── 8. Clean up temp dir (success path only) ──────────────────────────────
+    shutil.rmtree(work_dir, ignore_errors=True)
+
+    return {"video_path": output_path, "metadata": metadata, "total_duration_sec": total_duration}
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# CLI (Task 6)
+# ─────────────────────────────────────────────────────────────────────────────
+
+def main() -> None:
+    """CLI entrypoint for the video pipeline.
+
+    Usage::
+
+        python video_pipeline.py --slugs slug1,slug2 [--output-dir DIR]
+                                  [--posts-dir DIR] [--voice VOICE]
+                                  [--speaking-rate RATE] [--model MODEL]
+
+    Exits 0 if all slugs succeed, 1 if any fail.
+    """
+    parser = argparse.ArgumentParser(
+        description="Grid the Grey — Shorts Video Pipeline",
+        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
+    )
+    parser.add_argument(
+        "--slugs",
+        required=True,
+        help="Comma-separated list of article slugs to process",
+    )
+    parser.add_argument(
+        "--output-dir",
+        type=Path,
+        default=Path("videos"),
+        metavar="DIR",
+        help="Directory for output MP4s and metadata JSON files",
+    )
+    parser.add_argument(
+        "--posts-dir",
+        type=Path,
+        default=POSTS_DIR,
+        metavar="DIR",
+        help="Path to Hugo posts directory",
+    )
+    parser.add_argument(
+        "--voice",
+        default=TTS_VOICE,
+        help="Google Cloud TTS voice name",
+    )
+    parser.add_argument(
+        "--speaking-rate",
+        type=float,
+        default=TTS_SPEAKING_RATE,
+        metavar="RATE",
+        help="TTS speaking rate multiplier",
+    )
+    parser.add_argument(
+        "--model",
+        default=VIDEO_CLAUDE_MODEL,
+        help="Claude model identifier",
+    )
+    args = parser.parse_args()
+
+    slugs = [s.strip() for s in args.slugs.split(",") if s.strip()]
+    if not slugs:
+        print("ERROR: --slugs must be a non-empty comma-separated list.", file=sys.stderr)
+        sys.exit(1)
+
+    results: list[dict] = []
+    failures: list[tuple[str, str]] = []
+
+    for slug in slugs:
+        print(f"\n{'=' * 60}", file=sys.stderr)
+        print(f"[video_pipeline] Processing slug: {slug}", file=sys.stderr)
+        try:
+            result = process_article(
+                slug=slug,
+                output_dir=args.output_dir,
+                posts_dir=args.posts_dir,
+                voice=args.voice,
+                speaking_rate=args.speaking_rate,
+                model=args.model,
+            )
+            results.append({"slug": slug, **result})
+        except Exception as exc:  # noqa: BLE001
+            msg = f"{type(exc).__name__}: {exc}"
+            print(f"[video_pipeline] FAILED {slug}: {msg}", file=sys.stderr)
+            failures.append((slug, msg))
+
+    # ── Summary ───────────────────────────────────────────────────────────────
+    print(f"\n{'=' * 60}", file=sys.stderr)
+    print(f"[video_pipeline] Summary: {len(results)} succeeded, {len(failures)} failed", file=sys.stderr)
+    for r in results:
+        video_path: Path = r["video_path"]
+        duration: float = r["total_duration_sec"]
+        print(f"  OK  {r['slug']:40s}  {duration:.1f}s  {video_path}", file=sys.stderr)
+    for slug, err in failures:
+        print(f"  ERR {slug:40s}  {err}", file=sys.stderr)
+
+    if failures:
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

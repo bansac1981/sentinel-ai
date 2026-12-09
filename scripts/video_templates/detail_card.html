@@ -1,0 +1,124 @@
+{% extends "base.html" %}
+
+{% block content %}
+{# ── Detail Card — Scene 2 ("What Happened") ──────────────────────────────
+   Shows: section header, body text as bullet points, MITRE chips, source/date.
+   Context keys consumed: on_screen_text, mitre_techniques, source, date.
+   ──────────────────────────────────────────────────────────────────────── #}
+
+<style>
+  .detail-section-label {
+    font-size: 24px;
+    font-weight: 700;
+    letter-spacing: 0.18em;
+    text-transform: uppercase;
+    color: var(--accent-red);
+    margin-bottom: 24px;
+  }
+
+  .detail-divider {
+    width: 80px;
+    height: 4px;
+    background: var(--accent-red);
+    border-radius: 2px;
+    margin-bottom: 56px;
+  }
+
+  .detail-body {
+    font-size: 44px;
+    font-weight: 600;
+    line-height: 1.35;
+    color: var(--text-primary);
+    flex: 1;
+    margin-bottom: 60px;
+  }
+
+  .detail-bullets {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+  }
+
+  .detail-bullets li {
+    display: flex;
+    align-items: flex-start;
+    gap: 24px;
+    font-size: 40px;
+    font-weight: 500;
+    line-height: 1.4;
+    color: var(--text-primary);
+    margin-bottom: 32px;
+  }
+
+  .detail-bullets li::before {
+    content: "▶";
+    color: var(--accent-red);
+    font-size: 28px;
+    flex-shrink: 0;
+    margin-top: 8px;
+  }
+
+  .detail-mitre-label {
+    font-size: 22px;
+    font-weight: 700;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--text-secondary);
+    margin-bottom: 16px;
+  }
+
+  .detail-footer {
+    margin-top: auto;
+    padding-top: 32px;
+    border-top: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 26px;
+    color: var(--text-secondary);
+  }
+
+  .detail-footer .source-name {
+    color: var(--text-primary);
+    font-weight: 600;
+  }
+</style>
+
+{# Section header ─────────────────────────────────────────────────────── #}
+<div class="detail-section-label">WHAT HAPPENED</div>
+<div class="detail-divider"></div>
+
+{# Body text — split on newlines / "." to form bullet items ─────────────
+   The on_screen_text may already use newlines; if it's a single sentence
+   we show it as a single bullet.                                          #}
+{% set lines = (on_screen_text | default('') | replace('. ', '\n') | replace('.\n', '\n')).split('\n') %}
+<div class="detail-body" style="flex: 1;">
+  <ul class="detail-bullets">
+    {% for line in lines %}
+      {% set stripped = line.strip() %}
+      {% if stripped %}
+        <li class="text-clamp-2">{{ stripped }}</li>
+      {% endif %}
+    {% endfor %}
+  </ul>
+</div>
+
+{# MITRE ATT&CK chips ──────────────────────────────────────────────────── #}
+{% if mitre_techniques %}
+<div>
+  <div class="detail-mitre-label">MITRE ATT&amp;CK</div>
+  <div class="chips-row">
+    {% for technique in mitre_techniques[:3] %}
+      <span class="framework-chip">{{ technique }}</span>
+    {% endfor %}
+  </div>
+</div>
+{% endif %}
+
+{# Footer: source + date ─────────────────────────────────────────────────── #}
+<div class="detail-footer">
+  {% if source %}<span class="source-name">{{ source }}</span>{% endif %}
+  {% if date %}<span>{{ date[:10] if date else '' }}</span>{% endif %}
+</div>
+
+{% endblock %}
