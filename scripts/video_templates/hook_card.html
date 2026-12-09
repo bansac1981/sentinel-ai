@@ -61,18 +61,6 @@
     color: var(--text-secondary);
   }
 
-  .hook-source {
-    font-size: 26px;
-    color: var(--text-secondary);
-    margin-top: auto;
-    padding-top: 32px;
-    border-top: 1px solid var(--border);
-  }
-
-  .hook-source span {
-    color: var(--text-primary);
-    font-weight: 600;
-  }
 </style>
 
 {# Threat-level bar — top of card, full-bleed ─────────────────────────── #}
@@ -94,10 +82,5 @@
   <span class="hook-badge-label">Threat level</span>
   <span class="threat-badge {{ level_class }}">{{ threat_level | default('MEDIUM') }}</span>
 </div>
-
-{# Source attribution ───────────────────────────────────────────────────── #}
-{% if source %}
-<div class="hook-source">Source: <span>{{ source }}</span></div>
-{% endif %}
 
 {% endblock %}

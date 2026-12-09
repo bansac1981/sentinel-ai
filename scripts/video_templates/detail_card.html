@@ -67,21 +67,6 @@
     margin-bottom: 16px;
   }
 
-  .detail-footer {
-    margin-top: auto;
-    padding-top: 32px;
-    border-top: 1px solid var(--border);
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    font-size: 26px;
-    color: var(--text-secondary);
-  }
-
-  .detail-footer .source-name {
-    color: var(--text-primary);
-    font-weight: 600;
-  }
 </style>
 
 {# Section header ─────────────────────────────────────────────────────── #}
@@ -114,11 +99,5 @@
   </div>
 </div>
 {% endif %}
-
-{# Footer: source + date ─────────────────────────────────────────────────── #}
-<div class="detail-footer">
-  {% if source %}<span class="source-name">{{ source }}</span>{% endif %}
-  {% if date %}<span>{{ date[:10] if date else '' }}</span>{% endif %}
-</div>
 
 {% endblock %}
