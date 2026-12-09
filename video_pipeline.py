@@ -10,15 +10,22 @@ Task 1: Article Loader + Frontmatter Parser
 Loads Hugo markdown files and parses their YAML frontmatter into structured
 dicts consumed by later pipeline stages.
 
+Task 2: Script Generator (Claude Sonnet)
+-----------------------------------------
+Calls the Claude API to generate a 4-scene narration script as JSON.
+
 Usage (later tasks will add more):
     python video_pipeline.py --slug <article-slug>
 
 Environment variables:
-    POSTS_DIR   — path to Hugo posts directory (default: hugo-site/content/posts)
-    SITE_URL    — base site URL (default: https://gridthegrey.com)
+    POSTS_DIR           — path to Hugo posts directory (default: hugo-site/content/posts)
+    SITE_URL            — base site URL (default: https://gridthegrey.com)
+    ANTHROPIC_API_KEY   — Anthropic API key
+    VIDEO_CLAUDE_MODEL  — Claude model to use (default: claude-sonnet-4-6)
 """
 
 import argparse
+import json
 import os
 import re
 import sys
@@ -28,8 +35,9 @@ from pathlib import Path
 # Config
 # ─────────────────────────────────────────────────────────────────────────────
 
-SITE_URL  = os.getenv("SITE_URL", "https://gridthegrey.com")
-POSTS_DIR = Path(os.getenv("POSTS_DIR", str(Path(__file__).parent / "hugo-site" / "content" / "posts")))
+SITE_URL           = os.getenv("SITE_URL", "https://gridthegrey.com")
+POSTS_DIR          = Path(os.getenv("POSTS_DIR", str(Path(__file__).parent / "hugo-site" / "content" / "posts")))
+VIDEO_CLAUDE_MODEL = os.getenv("VIDEO_CLAUDE_MODEL", "claude-sonnet-4-6")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -136,6 +144,125 @@ def load_article(slug: str, posts_dir: Path) -> dict:
         "slug":              frontmatter_slug,
         "date":              _get("date"),
     }
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Script Generator
+# ─────────────────────────────────────────────────────────────────────────────
+
+def build_video_system_prompt() -> str:
+    """Return the system prompt for the Claude Sonnet script generator.
+
+    Instructs Claude to act as a cybersecurity video scriptwriter for Grid the
+    Grey, produce a strictly-formatted JSON response with 4 scenes, keep total
+    narration under 150 words, include the article URL in social copy, etc.
+
+    Returns:
+        A string containing the full system prompt.
+    """
+    return (
+        "You are a cybersecurity video scriptwriter for Grid the Grey, a channel "
+        "that distills complex cybersecurity news into sharp, 60-second shorts.\n\n"
+        "Your task: given article metadata, produce a 4-scene narration script "
+        "as a single valid JSON object — no prose, no markdown, no explanation.\n\n"
+        "Output schema (strict):\n"
+        "{\n"
+        '  "scenes": [\n'
+        "    {\n"
+        '      "scene": "<scene name>",\n'
+        '      "narration": "<spoken narration for this scene>",\n'
+        '      "on_screen_text": "<punchy text shown on screen, max 3 lines>",\n'
+        '      "visual_keywords": ["<keyword>", ...]\n'
+        "    }\n"
+        "  ],\n"
+        '  "youtube_title": "<under 70 chars, power words, no clickbait>",\n'
+        '  "youtube_description": "<2-3 sentences + article URL>",\n'
+        '  "youtube_tags": ["<tag>", ...],\n'
+        '  "linkedin_post": "<engaging post with article URL and hashtags>"\n'
+        "}\n\n"
+        "Rules:\n"
+        "- Exactly 4 scenes: Hook, What Happened, Why It Matters, What To Do.\n"
+        "- Hook: open with a compelling question or bold claim — the first 3 seconds matter.\n"
+        "- Total narration across all scenes: under 150 words (~60 seconds at TTS pace).\n"
+        "- on_screen_text: punchy and scannable, maximum 3 lines per scene.\n"
+        "- youtube_title: under 70 characters, include power words, avoid misleading claims.\n"
+        "- Include the article_url in both youtube_description and linkedin_post.\n"
+        "- Output ONLY the JSON object. Do not wrap it in markdown fences."
+    )
+
+
+def generate_script(article: dict, client, model: str) -> dict:
+    """Call Claude to generate a 4-scene narration script for a short-form video.
+
+    Builds a user message from the article metadata, calls the Claude API using
+    the same pattern as pipeline.py, strips any markdown fences from the response,
+    parses the JSON, and retries once on json.JSONDecodeError.
+
+    Args:
+        article: Dict returned by load_article() with keys: title, summary,
+                 tldr_what, tldr_who_at_risk, tldr_actions, threat_level,
+                 categories, tags, mitre_techniques, owasp_categories,
+                 source, source_url, article_url, slug, date.
+        client:  An anthropic.Anthropic client instance.
+        model:   Claude model identifier string.
+
+    Returns:
+        Dict with keys:
+            scenes (list of 4 dicts: scene, narration, on_screen_text, visual_keywords),
+            youtube_title (str), youtube_description (str),
+            youtube_tags (list[str]), linkedin_post (str).
+
+    Raises:
+        ValueError: If the API returns malformed JSON on both the initial
+                    attempt and the single retry.
+    """
+    system_prompt = build_video_system_prompt()
+
+    tldr_actions_str = "\n".join(f"  - {a}" for a in article.get("tldr_actions", []))
+    mitre_str = ", ".join(article.get("mitre_techniques", [])) or "N/A"
+    owasp_str = ", ".join(article.get("owasp_categories", [])) or "N/A"
+    tags_str = ", ".join(article.get("tags", [])) or "N/A"
+
+    user_msg = (
+        f"Title: {article.get('title', '')}\n"
+        f"Date: {article.get('date', '')}\n"
+        f"Threat Level: {article.get('threat_level', '')}\n"
+        f"Source: {article.get('source', '')} — {article.get('source_url', '')}\n"
+        f"Article URL: {article.get('article_url', '')}\n\n"
+        f"Summary: {article.get('summary', '')}\n\n"
+        f"TL;DR — What: {article.get('tldr_what', '')}\n"
+        f"TL;DR — Who's at risk: {article.get('tldr_who_at_risk', '')}\n"
+        f"TL;DR — Actions:\n{tldr_actions_str}\n\n"
+        f"MITRE ATT&CK techniques: {mitre_str}\n"
+        f"OWASP categories: {owasp_str}\n"
+        f"Tags: {tags_str}\n\n"
+        "Generate the 4-scene video script JSON now."
+    )
+
+    def _call_and_parse() -> dict:
+        response = client.messages.create(
+            model=model,
+            max_tokens=2048,
+            system=system_prompt,
+            messages=[{"role": "user", "content": user_msg}],
+        )
+        raw = response.content[0].text.strip()
+        raw = re.sub(r"^```(?:json)?\s*", "", raw)
+        raw = re.sub(r"\s*```$", "", raw)
+        return json.loads(raw)
+
+    try:
+        return _call_and_parse()
+    except json.JSONDecodeError:
+        pass  # retry once
+
+    try:
+        return _call_and_parse()
+    except json.JSONDecodeError as exc:
+        raise ValueError(
+            f"generate_script: Claude returned malformed JSON on both attempts. "
+            f"JSONDecodeError: {exc}"
+        ) from exc
 
 
 # ─────────────────────────────────────────────────────────────────────────────
