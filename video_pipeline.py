@@ -37,6 +37,15 @@ try:
 except ImportError:  # pragma: no cover — only absent in dev without GCP SDK
     texttospeech = None  # type: ignore[assignment]
 
+try:
+    from playwright.sync_api import sync_playwright
+    HAS_PLAYWRIGHT = True
+except ImportError:  # pragma: no cover — Playwright absent in dev; available in CI
+    sync_playwright = None  # type: ignore[assignment,misc]
+    HAS_PLAYWRIGHT = False
+
+from jinja2 import Environment, FileSystemLoader
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Config
 # ─────────────────────────────────────────────────────────────────────────────
@@ -46,6 +55,7 @@ POSTS_DIR          = Path(os.getenv("POSTS_DIR", str(Path(__file__).parent / "hu
 VIDEO_CLAUDE_MODEL = os.getenv("VIDEO_CLAUDE_MODEL", "claude-sonnet-4-6")
 TTS_VOICE          = os.getenv("TTS_VOICE", "en-US-Neural2-D")
 TTS_SPEAKING_RATE  = float(os.getenv("TTS_SPEAKING_RATE", "1.0"))
+TEMPLATES_DIR      = Path(__file__).parent / "scripts" / "video_templates"
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -436,6 +446,182 @@ def generate_srt_captions(scenes: list[dict]) -> str:
         offset += duration
 
     return "\n".join(lines)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Scene Card Renderer (Task 4): HTML Templates + Playwright PNG Rendering
+# ─────────────────────────────────────────────────────────────────────────────
+
+#: Maps lower-cased scene names (from generate_script output) to their
+#: Jinja2 template file names.  Positional fallback covers any unlisted names.
+_SCENE_TEMPLATE_MAP: dict[str, str] = {
+    "hook":             "hook_card.html",
+    "what happened":    "detail_card.html",
+    "why it matters":   "action_card.html",
+    "what to do":       "cta_card.html",
+}
+
+#: Positional fallback when the scene name is not in _SCENE_TEMPLATE_MAP.
+_SCENE_TEMPLATES_BY_INDEX = [
+    "hook_card.html",
+    "detail_card.html",
+    "action_card.html",
+    "cta_card.html",
+]
+
+
+def build_scene_context(scene: dict, article: dict) -> dict:
+    """Merge a scene dict with article metadata to produce a Jinja2 template context.
+
+    All optional fields are given safe defaults so templates never need to guard
+    against missing keys — only the ``{% if %}`` guards for conditional display
+    need to be retained.
+
+    Args:
+        scene:   A scene dict from ``generate_script()["scenes"]``, with keys:
+                 scene, narration, on_screen_text, visual_keywords.
+        article: A dict returned by ``load_article()``, with keys: title,
+                 threat_level, categories, mitre_techniques, owasp_categories,
+                 source, article_url, slug, date, etc.
+
+    Returns:
+        A flat dict combining all scene keys with all article keys.  Defaults:
+        - ``threat_level``      → "MEDIUM"
+        - ``mitre_techniques``  → []
+        - ``owasp_categories``  → []
+        - ``categories``        → []
+        - ``tags``              → []
+        - ``tldr_actions``      → []
+        - ``visual_keywords``   → []
+        All other missing scalar fields default to "".
+    """
+    # Start with article fields (all optional fields defaulted)
+    ctx: dict = {
+        "title":            article.get("title", ""),
+        "summary":          article.get("summary", ""),
+        "threat_level":     article.get("threat_level", "") or "MEDIUM",
+        "categories":       article.get("categories") or [],
+        "tags":             article.get("tags") or [],
+        "mitre_techniques": article.get("mitre_techniques") or [],
+        "owasp_categories": article.get("owasp_categories") or [],
+        "tldr_actions":     article.get("tldr_actions") or [],
+        "source":           article.get("source", ""),
+        "source_url":       article.get("source_url", ""),
+        "article_url":      article.get("article_url", ""),
+        "slug":             article.get("slug", ""),
+        "date":             article.get("date", ""),
+    }
+
+    # Overlay scene fields (scene-level values win over article where both exist)
+    ctx.update({
+        "scene":          scene.get("scene", ""),
+        "narration":      scene.get("narration", ""),
+        "on_screen_text": scene.get("on_screen_text", ""),
+        "visual_keywords": scene.get("visual_keywords") or [],
+    })
+
+    return ctx
+
+
+def render_html_to_png(
+    html_content: str,
+    output_path: Path,
+    width: int = 1080,
+    height: int = 1920,
+) -> Path:
+    """Render an HTML string to a PNG file via Playwright Chromium.
+
+    Launches a headless Chromium browser, creates a viewport of *width* ×
+    *height* pixels, sets the page content to *html_content*, and takes a full-
+    page screenshot saved as a PNG at *output_path*.
+
+    Args:
+        html_content: Fully-rendered HTML string (must include all CSS inline;
+                      external CSS will not load because Playwright receives a
+                      string, not a URL).
+        output_path:  Destination path for the PNG file.  Parent directory must
+                      exist.
+        width:        Viewport width in pixels (default 1080).
+        height:       Viewport height in pixels (default 1920).
+
+    Returns:
+        *output_path* on success.
+
+    Raises:
+        ImportError: If Playwright is not installed (``HAS_PLAYWRIGHT`` is False).
+    """
+    if not HAS_PLAYWRIGHT:
+        raise ImportError(
+            "playwright is required for render_html_to_png. "
+            "Install with: pip install playwright && playwright install chromium"
+        )
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        try:
+            page = browser.new_page(viewport={"width": width, "height": height})
+            page.set_content(html_content, wait_until="networkidle")
+            page.screenshot(path=str(output_path), type="png", full_page=False)
+        finally:
+            browser.close()
+
+    return output_path
+
+
+def render_scene_cards(
+    script: dict,
+    article: dict,
+    output_dir: Path,
+) -> list[Path]:
+    """Render each scene in *script* to a PNG card using its HTML template.
+
+    For every scene dict in ``script["scenes"]``:
+      1. Builds a Jinja2 template context via ``build_scene_context``.
+      2. Selects the appropriate card template (by scene name, with positional
+         fallback).
+      3. Renders the template to an HTML string (with ``brand.css`` inlined via
+         Jinja2 ``{% include %}``.
+      4. Writes a PNG via ``render_html_to_png``.
+
+    Output files are named ``scene_0.png``, ``scene_1.png``, … in *output_dir*.
+
+    Args:
+        script:     Dict returned by ``generate_script()``, must contain a
+                    ``"scenes"`` key with a list of scene dicts.
+        article:    Dict returned by ``load_article()``.
+        output_dir: Directory in which to write PNG files.  Must exist.
+
+    Returns:
+        List of ``Path`` objects for the written PNG files, in scene order.
+
+    Raises:
+        ImportError: Propagated from ``render_html_to_png`` when Playwright is
+                     not installed.
+    """
+    env = Environment(
+        loader=FileSystemLoader(str(TEMPLATES_DIR)),
+        autoescape=True,
+    )
+
+    output_paths: list[Path] = []
+
+    for i, scene in enumerate(script.get("scenes", [])):
+        # Select template by name or positional fallback
+        scene_name = scene.get("scene", "").lower().strip()
+        template_name = _SCENE_TEMPLATE_MAP.get(
+            scene_name,
+            _SCENE_TEMPLATES_BY_INDEX[i] if i < len(_SCENE_TEMPLATES_BY_INDEX) else "detail_card.html",
+        )
+
+        tmpl = env.get_template(template_name)
+        ctx = build_scene_context(scene, article)
+        html_content = tmpl.render(**ctx)
+
+        output_path = output_dir / f"scene_{i}.png"
+        render_html_to_png(html_content, output_path)
+        output_paths.append(output_path)
+
+    return output_paths
 
 
 # ─────────────────────────────────────────────────────────────────────────────

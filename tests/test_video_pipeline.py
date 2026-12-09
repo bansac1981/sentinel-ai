@@ -1,5 +1,6 @@
 """Tests for video_pipeline — Article Loader + Frontmatter Parser (Task 1),
-Script Generator (Task 2), and Audio Pipeline / Captions (Task 3).
+Script Generator (Task 2), Audio Pipeline / Captions (Task 3), and
+HTML Scene Templates + Card Renderer (Task 4).
 """
 
 import json
@@ -17,6 +18,10 @@ from video_pipeline import (
     measure_audio_duration,
     generate_srt_captions,
     generate_scene_audio,
+    build_scene_context,
+    render_html_to_png,
+    render_scene_cards,
+    HAS_PLAYWRIGHT,
 )
 
 
@@ -531,3 +536,174 @@ def test_generate_scene_audio(tmp_path):
 
     # TTS was called once per scene
     assert mock_tts_client.synthesize_speech.call_count == 2
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Task 4: Scene Context Builder — build_scene_context
+# ─────────────────────────────────────────────────────────────────────────────
+
+SAMPLE_SCENE = {
+    "scene": "Hook",
+    "narration": "What if your AI agent was silently leaking your credentials?",
+    "on_screen_text": "AI agents are leaking secrets",
+    "visual_keywords": ["hacker", "code", "leak"],
+}
+
+SAMPLE_ARTICLE_FOR_CONTEXT = {
+    "title": "AI Agents Leak Credentials",
+    "summary": "AI agents can be manipulated to exfiltrate credentials.",
+    "threat_level": "CRITICAL",
+    "categories": ["LLM Security", "Agentic AI"],
+    "tags": ["ai", "credentials"],
+    "mitre_techniques": ["AML.T0051 - LLM Plugin Compromise"],
+    "owasp_categories": ["LLM01 - Prompt Injection"],
+    "tldr_actions": ["Patch immediately"],
+    "source": "SecurityWeek",
+    "source_url": "https://example.com/article",
+    "article_url": "https://gridthegrey.com/posts/ai-agents-leak-credentials/",
+    "slug": "ai-agents-leak-credentials",
+    "date": "2026-11-20T10:00:00+00:00",
+}
+
+
+def test_build_scene_context_merges_data():
+    """build_scene_context returns a dict containing keys from both scene and article."""
+    ctx = build_scene_context(SAMPLE_SCENE, SAMPLE_ARTICLE_FOR_CONTEXT)
+
+    # Scene-level keys present
+    assert ctx["scene"] == "Hook"
+    assert ctx["narration"] == SAMPLE_SCENE["narration"]
+    assert ctx["on_screen_text"] == SAMPLE_SCENE["on_screen_text"]
+    assert ctx["visual_keywords"] == SAMPLE_SCENE["visual_keywords"]
+
+    # Article-level keys present
+    assert ctx["threat_level"] == "CRITICAL"
+    assert ctx["title"] == "AI Agents Leak Credentials"
+    assert ctx["source"] == "SecurityWeek"
+    assert ctx["article_url"] == SAMPLE_ARTICLE_FOR_CONTEXT["article_url"]
+    assert ctx["categories"] == ["LLM Security", "Agentic AI"]
+    assert ctx["mitre_techniques"] == ["AML.T0051 - LLM Plugin Compromise"]
+    assert ctx["owasp_categories"] == ["LLM01 - Prompt Injection"]
+
+
+def test_build_scene_context_defaults_missing_fields():
+    """Article missing mitre_techniques and owasp_categories → they default to []."""
+    minimal_article = {
+        "title": "Minimal Article",
+        "summary": "Short.",
+        # threat_level intentionally absent
+        # mitre_techniques intentionally absent
+        # owasp_categories intentionally absent
+    }
+    ctx = build_scene_context(SAMPLE_SCENE, minimal_article)
+
+    # List fields default to empty list when absent
+    assert ctx["mitre_techniques"] == []
+    assert ctx["owasp_categories"] == []
+    assert ctx["categories"] == []
+    assert ctx["tags"] == []
+    assert ctx["tldr_actions"] == []
+    assert ctx["visual_keywords"] == SAMPLE_SCENE["visual_keywords"]  # from scene
+
+    # Scalar fields default to empty string when absent
+    assert ctx["source"] == ""
+    assert ctx["article_url"] == ""
+    assert ctx["slug"] == ""
+
+    # threat_level defaults to "MEDIUM" when absent/empty
+    assert ctx["threat_level"] == "MEDIUM"
+
+
+def test_build_scene_context_scene_values_override_article():
+    """Scene-level on_screen_text is distinct from article title — both present."""
+    ctx = build_scene_context(SAMPLE_SCENE, SAMPLE_ARTICLE_FOR_CONTEXT)
+
+    # on_screen_text comes from scene, not article
+    assert ctx["on_screen_text"] == SAMPLE_SCENE["on_screen_text"]
+    # title comes from article
+    assert ctx["title"] == SAMPLE_ARTICLE_FOR_CONTEXT["title"]
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Task 4: Playwright Rendering — render_html_to_png (integration, skip if absent)
+# ─────────────────────────────────────────────────────────────────────────────
+
+@pytest.mark.skipif(not HAS_PLAYWRIGHT, reason="Playwright not installed")
+def test_render_html_to_png_produces_non_empty_png(tmp_path):
+    """render_html_to_png writes a valid PNG larger than 10 KB."""
+    minimal_html = """\
+<!DOCTYPE html>
+<html>
+<head>
+  <style>
+    body { width: 1080px; height: 1920px; margin: 0; background: #0a0a0f; color: #fff;
+           font-family: sans-serif; display: flex; align-items: center;
+           justify-content: center; font-size: 48px; }
+  </style>
+</head>
+<body>Test Card</body>
+</html>"""
+    output = tmp_path / "test_card.png"
+    result = render_html_to_png(minimal_html, output)
+
+    assert result == output
+    assert output.exists(), "PNG file was not created"
+    assert output.stat().st_size > 10_000, (
+        f"PNG is too small ({output.stat().st_size} bytes) — likely empty or corrupt"
+    )
+
+
+@pytest.mark.skipif(not HAS_PLAYWRIGHT, reason="Playwright not installed")
+@pytest.mark.integration
+def test_render_scene_cards_produces_pngs(tmp_path):
+    """render_scene_cards renders 4 scene templates to PNG files via Playwright."""
+    script = {
+        "scenes": [
+            {
+                "scene": "Hook",
+                "narration": "What if your AI agent was leaking secrets?",
+                "on_screen_text": "AI agents leak secrets",
+                "visual_keywords": ["hacker"],
+            },
+            {
+                "scene": "What Happened",
+                "narration": "Prompt injection attacks steal credentials.",
+                "on_screen_text": "Prompt injection steals credentials",
+                "visual_keywords": ["injection"],
+            },
+            {
+                "scene": "Why It Matters",
+                "narration": "Attackers override agent instructions.",
+                "on_screen_text": "Your credentials at risk",
+                "visual_keywords": ["credentials"],
+            },
+            {
+                "scene": "What To Do",
+                "narration": "Audit agents, sanitize inputs.",
+                "on_screen_text": "Audit. Sanitize. Protect.",
+                "visual_keywords": ["audit"],
+            },
+        ]
+    }
+    article = {
+        "title": "AI Agents Leak Credentials",
+        "threat_level": "CRITICAL",
+        "categories": ["LLM Security"],
+        "mitre_techniques": ["AML.T0051"],
+        "owasp_categories": ["LLM01"],
+        "source": "SecurityWeek",
+        "article_url": "https://gridthegrey.com/posts/ai-agents-leak-credentials/",
+        "slug": "ai-agents-leak-credentials",
+        "date": "2026-11-20",
+    }
+
+    output_dir = tmp_path / "frames"
+    output_dir.mkdir()
+    paths = render_scene_cards(script, article, output_dir)
+
+    assert len(paths) == 4, f"Expected 4 PNG paths, got {len(paths)}"
+    for i, p in enumerate(paths):
+        assert p.exists(), f"scene_{i}.png was not created"
+        assert p.stat().st_size > 10_000, (
+            f"scene_{i}.png too small ({p.stat().st_size} bytes)"
+        )
