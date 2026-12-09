@@ -595,9 +595,15 @@ def render_scene_cards(
         List of ``Path`` objects for the written PNG files, in scene order.
 
     Raises:
-        ImportError: Propagated from ``render_html_to_png`` when Playwright is
-                     not installed.
+        ImportError: If Playwright is not installed (``HAS_PLAYWRIGHT`` is False).
+                     Raised immediately before any Jinja2 work is done.
     """
+    if not HAS_PLAYWRIGHT:
+        raise ImportError(
+            "playwright is required for card rendering. "
+            "Install with: pip install playwright && playwright install chromium"
+        )
+
     env = Environment(
         loader=FileSystemLoader(str(TEMPLATES_DIR)),
         autoescape=True,
