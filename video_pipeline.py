@@ -350,6 +350,11 @@ def generate_scene_audio(
         The same list with ``audio_path`` and ``audio_duration_sec`` added to
         each dict.
     """
+    if texttospeech is None:
+        raise ImportError(
+            "google-cloud-texttospeech is required. "
+            "Install with: pip install google-cloud-texttospeech"
+        )
     tts_client = texttospeech.TextToSpeechClient()
 
     for i, scene in enumerate(scenes):
