@@ -3,6 +3,7 @@
 import pytest
 from pathlib import Path
 
+import video_pipeline
 from video_pipeline import find_article_by_slug, load_article
 
 
@@ -96,8 +97,8 @@ def test_load_article_parses_all_fields(tmp_path):
     assert result["slug"] == "test-rce-vuln"
     assert "2026-11-20" in result["date"]
 
-    # Computed field
-    assert result["article_url"] == "https://gridthegrey.com/posts/test-rce-vuln/"
+    # Computed field — tracks module constant so SITE_URL env var doesn't break the assertion
+    assert result["article_url"] == f"{video_pipeline.SITE_URL}/posts/test-rce-vuln/"
 
     # List fields
     assert result["tldr_actions"] == [
@@ -148,6 +149,6 @@ def test_load_article_handles_missing_optional_fields(tmp_path):
     assert result["mitre_techniques"] == []
     assert result["owasp_categories"] == []
 
-    # article_url uses input slug when frontmatter slug absent
-    assert result["article_url"] == "https://gridthegrey.com/posts/minimal-article/"
+    # article_url uses input slug when frontmatter slug absent; tracks module constant
+    assert result["article_url"] == f"{video_pipeline.SITE_URL}/posts/minimal-article/"
     assert result["slug"] == "minimal-article"
