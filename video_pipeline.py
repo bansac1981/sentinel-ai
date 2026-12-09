@@ -61,7 +61,7 @@ SITE_URL           = os.getenv("SITE_URL", "https://gridthegrey.com")
 POSTS_DIR          = Path(os.getenv("POSTS_DIR", str(Path(__file__).parent / "hugo-site" / "content" / "posts")))
 VIDEO_CLAUDE_MODEL = os.getenv("VIDEO_CLAUDE_MODEL", "claude-sonnet-4-6")
 TTS_VOICE          = os.getenv("TTS_VOICE", "en-US-Neural2-D")
-TTS_SPEAKING_RATE  = float(os.getenv("TTS_SPEAKING_RATE", "1.0"))
+TTS_SPEAKING_RATE  = float(os.getenv("TTS_SPEAKING_RATE", "1.05"))
 TEMPLATES_DIR      = Path(__file__).parent / "scripts" / "video_templates"
 
 
@@ -274,7 +274,17 @@ def generate_script(article: dict, client, model: str) -> dict:
         raw = response.content[0].text.strip()
         raw = re.sub(r"^```(?:json)?\s*", "", raw)
         raw = re.sub(r"\s*```$", "", raw)
-        return json.loads(raw)
+        result = json.loads(raw)
+        # Validate structure
+        if "scenes" not in result:
+            raise ValueError("generate_script: response missing 'scenes' key")
+        if len(result.get("scenes", [])) != 4:
+            raise ValueError(f"generate_script: expected 4 scenes, got {len(result.get('scenes', []))}")
+        for i, scene in enumerate(result["scenes"]):
+            for key in ("narration", "on_screen_text"):
+                if key not in scene:
+                    raise ValueError(f"generate_script: scene {i} missing '{key}'")
+        return result
 
     try:
         return _call_and_parse()
@@ -686,6 +696,7 @@ def build_ffmpeg_command(
     srt_path: Path,
     output_path: Path,
     crossfade_duration: float = 0.4,
+    audio_path: Path | None = None,
 ) -> list[str]:
     """Build an ffmpeg command list that stitches scene card PNGs into an MP4.
 
@@ -700,16 +711,14 @@ def build_ffmpeg_command(
 
         offset[i] = sum(durations[:i+1]) - (i+1) * crossfade_duration
 
-    The convention for the concat audio path is ``output_path.parent / "audio.mp3"``.
-    Call :func:`concat_audio_files` before calling :func:`assemble_video` to
-    create that file.
-
     Args:
         card_paths:         Ordered list of PNG scene card paths.
         scenes:             Scene dicts, each with an ``audio_duration_sec`` float.
         srt_path:           Path to the SRT captions file for subtitle burn-in.
         output_path:        Destination path for the assembled MP4.
         crossfade_duration: Duration of each xfade crossfade in seconds (default 0.4).
+        audio_path:         Path to the pre-concatenated audio file.  Defaults to
+                            ``output_path.parent / "audio.mp3"`` when not supplied.
 
     Returns:
         A list of strings suitable for passing directly to ``subprocess.run``.
@@ -723,9 +732,9 @@ def build_ffmpeg_command(
     for card, dur in zip(card_paths, durations):
         inputs += ["-loop", "1", "-t", str(dur), "-i", str(card)]
 
-    # Concat audio (must exist at this conventional path before running ffmpeg)
-    audio_path = output_path.parent / "audio.mp3"
-    inputs += ["-i", str(audio_path)]
+    # Concat audio — caller passes the path; fall back to conventional location
+    _audio_path = audio_path if audio_path is not None else output_path.parent / "audio.mp3"
+    inputs += ["-i", str(_audio_path)]
     audio_input_idx = n  # 0-indexed: n image inputs come first
 
     # ── filter_complex ────────────────────────────────────────────────────────
@@ -818,10 +827,10 @@ def assemble_video(
         subprocess.CalledProcessError: If ffmpeg exits with a non-zero status.
     """
     audio_paths = [scene["audio_path"] for scene in scenes]
-    concat_audio_path = output_path.parent / "audio.mp3"
+    concat_audio_path = scenes[0]["audio_path"].parent / "audio.mp3"
     concat_audio_files(audio_paths, concat_audio_path)
 
-    cmd = build_ffmpeg_command(card_paths, scenes, srt_path, output_path, crossfade_duration)
+    cmd = build_ffmpeg_command(card_paths, scenes, srt_path, output_path, crossfade_duration, concat_audio_path)
     subprocess.run(cmd, check=True, capture_output=True)
 
     return output_path
@@ -847,10 +856,9 @@ def process_article(
       3. Synthesise per-scene MP3 audio and measure durations.
       4. Write SRT captions file.
       5. Render scene card PNGs via Playwright.
-      6. Concatenate scene audio files.
-      7. Assemble MP4 via ffmpeg.
-      8. Write metadata JSON to output_dir.
-      9. Clean up temporary working directory (success only; left intact on failure for debugging).
+      6. Assemble MP4 via ffmpeg (concatenates audio internally).
+      7. Write metadata JSON to output_dir.
+      8. Clean up temporary working directory (success only; left intact on failure for debugging).
 
     Args:
         slug:          Hugo article slug.
@@ -913,19 +921,13 @@ def process_article(
         print("[video_pipeline] Rendering scene cards …", file=sys.stderr)
         card_paths = render_scene_cards(script, article, work_dir)
 
-        # ── 6. Concatenate audio ──────────────────────────────────────────────
-        print("[video_pipeline] Concatenating audio …", file=sys.stderr)
-        audio_paths = [s["audio_path"] for s in scenes]
-        concat_audio_path = work_dir / "audio.mp3"
-        concat_audio_files(audio_paths, concat_audio_path)
-
-        # ── 7. Assemble MP4 ───────────────────────────────────────────────────
+        # ── 6. Assemble MP4 ───────────────────────────────────────────────────
         print("[video_pipeline] Assembling video …", file=sys.stderr)
         output_path = output_dir / f"{slug}.mp4"
         assemble_video(card_paths, scenes, srt_path, output_path)
         print(f"[video_pipeline]   Video written: {output_path}", file=sys.stderr)
 
-        # ── 8. Write metadata JSON ────────────────────────────────────────────
+        # ── 7. Write metadata JSON ────────────────────────────────────────────
         metadata = {
             "youtube_title":       script.get("youtube_title", ""),
             "youtube_description": script.get("youtube_description", ""),
@@ -943,7 +945,7 @@ def process_article(
         # Leave work_dir intact on failure so the caller can inspect artefacts.
         raise
 
-    # ── 9. Clean up temp dir (success path only) ──────────────────────────────
+    # ── 8. Clean up temp dir (success path only) ──────────────────────────────
     shutil.rmtree(work_dir, ignore_errors=True)
 
     return {"video_path": output_path, "metadata": metadata, "total_duration_sec": total_duration}
