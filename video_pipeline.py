@@ -28,8 +28,14 @@ import argparse
 import json
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
+
+try:
+    from google.cloud import texttospeech
+except ImportError:  # pragma: no cover — only absent in dev without GCP SDK
+    texttospeech = None  # type: ignore[assignment]
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Config
@@ -38,6 +44,8 @@ from pathlib import Path
 SITE_URL           = os.getenv("SITE_URL", "https://gridthegrey.com")
 POSTS_DIR          = Path(os.getenv("POSTS_DIR", str(Path(__file__).parent / "hugo-site" / "content" / "posts")))
 VIDEO_CLAUDE_MODEL = os.getenv("VIDEO_CLAUDE_MODEL", "claude-sonnet-4-6")
+TTS_VOICE          = os.getenv("TTS_VOICE", "en-US-Neural2-D")
+TTS_SPEAKING_RATE  = float(os.getenv("TTS_SPEAKING_RATE", "1.0"))
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -263,6 +271,166 @@ def generate_script(article: dict, client, model: str) -> dict:
             f"generate_script: Claude returned malformed JSON on both attempts. "
             f"JSONDecodeError: {exc}"
         ) from exc
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Audio Pipeline (Task 3): TTS + Duration + Captions
+# ─────────────────────────────────────────────────────────────────────────────
+
+def clamp_scene_duration(duration: float, min_sec: float = 3.0, max_sec: float = 25.0) -> float:
+    """Clamp a scene duration to [min_sec, max_sec].
+
+    Audio is the master clock; extreme durations (too short from silence, too
+    long from a runaway TTS) are clamped so downstream frame / video stages
+    always receive a sane value.
+
+    Args:
+        duration: Raw scene duration in seconds.
+        min_sec:  Minimum allowed duration (default 3.0).
+        max_sec:  Maximum allowed duration (default 25.0).
+
+    Returns:
+        Clamped duration in seconds.
+    """
+    return max(min_sec, min(max_sec, duration))
+
+
+def measure_audio_duration(audio_path: Path) -> float:
+    """Return the duration of an audio file in seconds using ffprobe.
+
+    Args:
+        audio_path: Path to the audio file (MP3, WAV, etc.).
+
+    Returns:
+        Duration in seconds as a float.
+
+    Raises:
+        subprocess.CalledProcessError: If ffprobe exits with a non-zero status.
+        KeyError / ValueError: If the ffprobe output is malformed.
+    """
+    result = subprocess.run(
+        [
+            "ffprobe",
+            "-v", "quiet",
+            "-print_format", "json",
+            "-show_format",
+            str(audio_path),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    data = json.loads(result.stdout)
+    return float(data["format"]["duration"])
+
+
+def generate_scene_audio(
+    scenes: list[dict],
+    output_dir: Path,
+    voice: str = TTS_VOICE,
+    speaking_rate: float = TTS_SPEAKING_RATE,
+) -> list[dict]:
+    """Generate an MP3 file for each scene using Google Cloud TTS, then measure
+    its duration via ffprobe.
+
+    For each scene a file named ``scene_{i}.mp3`` is written to *output_dir*.
+    The scene dict is updated (a copy is not made — the original dict gains the
+    new keys) with:
+      - ``audio_path`` (Path): absolute path to the MP3 file.
+      - ``audio_duration_sec`` (float): clamped duration in seconds.
+
+    Args:
+        scenes:        List of scene dicts, each with at least a ``narration``
+                       key (str).
+        output_dir:    Directory in which to write the MP3 files.  Must exist.
+        voice:         Google Cloud TTS voice name (e.g. "en-US-Neural2-D").
+        speaking_rate: TTS speaking rate multiplier (1.0 = normal).
+
+    Returns:
+        The same list with ``audio_path`` and ``audio_duration_sec`` added to
+        each dict.
+    """
+    tts_client = texttospeech.TextToSpeechClient()
+
+    for i, scene in enumerate(scenes):
+        narration_text = scene.get("narration", "")
+        synthesis_input = texttospeech.SynthesisInput(text=narration_text)
+        voice_params = texttospeech.VoiceSelectionParams(
+            language_code="en-US",
+            name=voice,
+        )
+        audio_config = texttospeech.AudioConfig(
+            audio_encoding=texttospeech.AudioEncoding.MP3,
+            speaking_rate=speaking_rate,
+        )
+        response = tts_client.synthesize_speech(
+            input=synthesis_input,
+            voice=voice_params,
+            audio_config=audio_config,
+        )
+
+        audio_path = output_dir / f"scene_{i}.mp3"
+        audio_path.write_bytes(response.audio_content)
+
+        raw_duration = measure_audio_duration(audio_path)
+        scene["audio_path"] = audio_path
+        scene["audio_duration_sec"] = clamp_scene_duration(raw_duration)
+
+    return scenes
+
+
+def _seconds_to_srt_timestamp(total_seconds: float) -> str:
+    """Convert a float seconds value to SRT timestamp format HH:MM:SS,mmm."""
+    total_ms = round(total_seconds * 1000)
+    ms = total_ms % 1000
+    total_s = total_ms // 1000
+    secs = total_s % 60
+    total_m = total_s // 60
+    mins = total_m % 60
+    hours = total_m // 60
+    return f"{hours:02d}:{mins:02d}:{secs:02d},{ms:03d}"
+
+
+def generate_srt_captions(scenes: list[dict]) -> str:
+    """Generate an SRT-formatted caption string from a list of scenes.
+
+    Each scene with a non-empty ``narration`` produces one SRT entry.  Scenes
+    with empty narration are skipped.  Timestamps are cumulative, derived from
+    the ``audio_duration_sec`` field of each scene (clamped durations).
+
+    Args:
+        scenes: List of scene dicts.  Each must have:
+                  - ``narration`` (str): spoken text for the caption.
+                  - ``audio_duration_sec`` (float): scene duration in seconds.
+
+    Returns:
+        SRT formatted string ready to be written to a ``.srt`` file.
+    """
+    lines: list[str] = []
+    seq = 1
+    offset = 0.0
+
+    for scene in scenes:
+        narration = scene.get("narration", "").strip()
+        duration = scene.get("audio_duration_sec", 0.0)
+
+        if not narration:
+            # Advance clock but skip the caption entry
+            offset += duration
+            continue
+
+        start_ts = _seconds_to_srt_timestamp(offset)
+        end_ts = _seconds_to_srt_timestamp(offset + duration)
+
+        lines.append(str(seq))
+        lines.append(f"{start_ts} --> {end_ts}")
+        lines.append(narration)
+        lines.append("")  # blank line between entries
+
+        seq += 1
+        offset += duration
+
+    return "\n".join(lines)
 
 
 # ─────────────────────────────────────────────────────────────────────────────

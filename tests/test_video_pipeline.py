@@ -1,5 +1,5 @@
-"""Tests for video_pipeline — Article Loader + Frontmatter Parser (Task 1)
-and Script Generator (Task 2).
+"""Tests for video_pipeline — Article Loader + Frontmatter Parser (Task 1),
+Script Generator (Task 2), and Audio Pipeline / Captions (Task 3).
 """
 
 import json
@@ -8,7 +8,16 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import video_pipeline
-from video_pipeline import find_article_by_slug, load_article, generate_script, build_video_system_prompt
+from video_pipeline import (
+    find_article_by_slug,
+    load_article,
+    generate_script,
+    build_video_system_prompt,
+    clamp_scene_duration,
+    measure_audio_duration,
+    generate_srt_captions,
+    generate_scene_audio,
+)
 
 
 SAMPLE_FRONTMATTER = """\
@@ -339,3 +348,186 @@ def test_generate_script_raises_value_error_after_two_failures():
 
     with pytest.raises(ValueError, match="[Ss]cript"):
         generate_script(SAMPLE_ARTICLE, mock_client, "claude-sonnet-4-6")
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Task 3: Audio Pipeline — clamp_scene_duration
+# ─────────────────────────────────────────────────────────────────────────────
+
+def test_clamp_scene_duration_within_range():
+    """Duration within [3.0, 25.0] is returned unchanged."""
+    assert clamp_scene_duration(10.0) == 10.0
+
+
+def test_clamp_scene_duration_too_short():
+    """Duration below 3.0 is clamped up to 3.0."""
+    assert clamp_scene_duration(1.5) == 3.0
+
+
+def test_clamp_scene_duration_too_long():
+    """Duration above 25.0 is clamped down to 25.0."""
+    assert clamp_scene_duration(35.0) == 25.0
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Task 3: Audio Pipeline — measure_audio_duration
+# ─────────────────────────────────────────────────────────────────────────────
+
+def test_measure_audio_duration():
+    """Mock subprocess.run returning ffprobe JSON — returns duration as float."""
+    ffprobe_output = json.dumps({"format": {"duration": "8.512"}})
+    mock_result = MagicMock()
+    mock_result.stdout = ffprobe_output
+
+    with patch("subprocess.run", return_value=mock_result) as mock_run:
+        duration = measure_audio_duration(Path("/fake/audio.mp3"))
+
+    assert duration == pytest.approx(8.512)
+    mock_run.assert_called_once()
+    call_args = mock_run.call_args[0][0]
+    assert "ffprobe" in call_args[0]
+    assert str(Path("/fake/audio.mp3")) in call_args
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Task 3: Audio Pipeline — generate_srt_captions
+# ─────────────────────────────────────────────────────────────────────────────
+
+CAPTION_SCENES = [
+    {
+        "scene": "Hook",
+        "narration": "What if your AI agent was leaking secrets?",
+        "on_screen_text": "AI agents leak secrets",
+        "visual_keywords": ["hacker"],
+        "audio_duration_sec": 8.5,
+    },
+    {
+        "scene": "What Happened",
+        "narration": "Researchers found prompt injection attacks can steal credentials.",
+        "on_screen_text": "Prompt injection steals credentials",
+        "visual_keywords": ["injection"],
+        "audio_duration_sec": 16.7,
+    },
+    {
+        "scene": "Why It Matters",
+        "narration": "Attackers can override agent instructions to exfiltrate data.",
+        "on_screen_text": "Your credentials at risk",
+        "visual_keywords": ["credentials"],
+        "audio_duration_sec": 12.3,
+    },
+    {
+        "scene": "What To Do",
+        "narration": "Audit agents, sanitize inputs, and rotate credentials.",
+        "on_screen_text": "Audit. Sanitize. Protect.",
+        "visual_keywords": ["audit"],
+        "audio_duration_sec": 5.5,
+    },
+]
+
+
+def test_generate_srt_captions_format():
+    """4 scenes produce valid SRT with correct sequential timestamps."""
+    srt = generate_srt_captions(CAPTION_SCENES)
+
+    # Must be a string
+    assert isinstance(srt, str)
+
+    # Split into entries — SRT entries are separated by blank lines
+    entries = [e.strip() for e in srt.strip().split("\n\n") if e.strip()]
+    assert len(entries) == 4, f"Expected 4 SRT entries, got {len(entries)}"
+
+    # First entry starts at 00:00:00,000
+    assert "00:00:00,000" in entries[0], f"First entry should start at 00:00:00,000: {entries[0]}"
+
+    # Second entry starts at 00:00:08,500 (cumulative after 8.5s)
+    assert "00:00:08,500" in entries[1], f"Second entry should start at 00:00:08,500: {entries[1]}"
+
+    # Third entry starts at 00:00:25,200 (cumulative: 8.5 + 16.7 = 25.2)
+    assert "00:00:25,200" in entries[2], f"Third entry should start at 00:00:25,200: {entries[2]}"
+
+    # Fourth entry starts at 00:00:37,500 (cumulative: 25.2 + 12.3 = 37.5)
+    assert "00:00:37,500" in entries[3], f"Fourth entry should start at 00:00:37,500: {entries[3]}"
+
+    # Sequence numbers are correct
+    assert entries[0].startswith("1\n"), f"First entry should start with sequence 1: {entries[0]}"
+    assert entries[1].startswith("2\n"), f"Second entry should start with sequence 2: {entries[1]}"
+    assert entries[2].startswith("3\n"), f"Third entry should start with sequence 3: {entries[2]}"
+    assert entries[3].startswith("4\n"), f"Fourth entry should start with sequence 4: {entries[3]}"
+
+
+def test_generate_srt_captions_empty_narration():
+    """Scene with empty narration string is skipped in SRT output."""
+    scenes = [
+        {"scene": "Hook", "narration": "Some narration here.", "audio_duration_sec": 5.0},
+        {"scene": "Empty", "narration": "", "audio_duration_sec": 4.0},
+        {"scene": "What To Do", "narration": "Take action now.", "audio_duration_sec": 6.0},
+    ]
+    srt = generate_srt_captions(scenes)
+
+    entries = [e.strip() for e in srt.strip().split("\n\n") if e.strip()]
+    # Only 2 entries — empty narration scene is skipped
+    assert len(entries) == 2, f"Expected 2 SRT entries (skipping empty), got {len(entries)}"
+    assert "Some narration here." in entries[0]
+    assert "Take action now." in entries[1]
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Task 3: Audio Pipeline — generate_scene_audio
+# ─────────────────────────────────────────────────────────────────────────────
+
+def test_generate_scene_audio(tmp_path):
+    """Mock TTS client and ffprobe — returns scenes with audio_path and audio_duration_sec."""
+    scenes = [
+        {
+            "scene": "Hook",
+            "narration": "What if your AI agent was leaking secrets?",
+            "on_screen_text": "AI leak",
+            "visual_keywords": ["hacker"],
+        },
+        {
+            "scene": "What To Do",
+            "narration": "Audit your agents.",
+            "on_screen_text": "Audit now",
+            "visual_keywords": ["audit"],
+        },
+    ]
+
+    fake_audio_bytes = b"fake-mp3-data"
+    mock_tts_response = MagicMock()
+    mock_tts_response.audio_content = fake_audio_bytes
+    mock_tts_client = MagicMock()
+    mock_tts_client.synthesize_speech.return_value = mock_tts_response
+
+    ffprobe_output = json.dumps({"format": {"duration": "7.0"}})
+    mock_proc_result = MagicMock()
+    mock_proc_result.stdout = ffprobe_output
+
+    with (
+        patch("video_pipeline.texttospeech") as mock_tts_module,
+        patch("subprocess.run", return_value=mock_proc_result),
+    ):
+        mock_tts_module.TextToSpeechClient.return_value = mock_tts_client
+        mock_tts_module.SynthesisInput = MagicMock(side_effect=lambda text: MagicMock())
+        mock_tts_module.VoiceSelectionParams = MagicMock(side_effect=lambda **kw: MagicMock())
+        mock_tts_module.AudioConfig = MagicMock(side_effect=lambda **kw: MagicMock())
+        mock_tts_module.AudioEncoding.MP3 = "MP3"
+
+        result = generate_scene_audio(
+            scenes, tmp_path, voice="en-US-Neural2-D", speaking_rate=1.0
+        )
+
+    # Returns the same number of scenes
+    assert len(result) == 2
+
+    # Each scene has audio_path and audio_duration_sec
+    for i, scene in enumerate(result):
+        assert "audio_path" in scene, f"Scene {i} missing audio_path"
+        assert "audio_duration_sec" in scene, f"Scene {i} missing audio_duration_sec"
+        assert isinstance(scene["audio_path"], Path)
+        assert scene["audio_duration_sec"] == pytest.approx(7.0)
+        # audio file was written
+        assert scene["audio_path"].exists()
+        assert scene["audio_path"].read_bytes() == fake_audio_bytes
+
+    # TTS was called once per scene
+    assert mock_tts_client.synthesize_speech.call_count == 2
