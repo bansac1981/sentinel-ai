@@ -850,7 +850,7 @@ def process_article(
       6. Concatenate scene audio files.
       7. Assemble MP4 via ffmpeg.
       8. Write metadata JSON to output_dir.
-      9. Clean up temporary working directory.
+      9. Clean up temporary working directory (success only; left intact on failure for debugging).
 
     Args:
         slug:          Hugo article slug.
@@ -865,6 +865,7 @@ def process_article(
           ``video_path`` (Path): path to the assembled MP4.
           ``metadata`` (dict): youtube_title, youtube_description,
                                youtube_tags, linkedin_post.
+          ``total_duration_sec`` (float): sum of all scene audio durations.
 
     Raises:
         FileNotFoundError: If the article slug is not found in posts_dir.
@@ -893,8 +894,7 @@ def process_article(
     print(f"[video_pipeline]   YouTube title: {script['youtube_title']!r}", file=sys.stderr)
 
     # Use a temp dir for all intermediate artefacts
-    work_dir_str = tempfile.mkdtemp(prefix=f"vp_{slug}_")
-    work_dir = Path(work_dir_str)
+    work_dir = Path(tempfile.mkdtemp(prefix=f"vp_{slug}_"))
 
     try:
         # ── 3. Synthesise audio ───────────────────────────────────────────────
@@ -939,14 +939,14 @@ def process_article(
         )
         print(f"[video_pipeline]   Metadata written: {metadata_path}", file=sys.stderr)
 
-    finally:
-        # ── 9. Clean up temp dir ──────────────────────────────────────────────
-        try:
-            shutil.rmtree(work_dir_str, ignore_errors=True)
-        except Exception:  # pragma: no cover — best-effort cleanup
-            pass
+    except Exception:
+        # Leave work_dir intact on failure so the caller can inspect artefacts.
+        raise
 
-    return {"video_path": output_path, "metadata": metadata}
+    # ── 9. Clean up temp dir (success path only) ──────────────────────────────
+    shutil.rmtree(work_dir, ignore_errors=True)
+
+    return {"video_path": output_path, "metadata": metadata, "total_duration_sec": total_duration}
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1037,8 +1037,8 @@ def main() -> None:
     print(f"[video_pipeline] Summary: {len(results)} succeeded, {len(failures)} failed", file=sys.stderr)
     for r in results:
         video_path: Path = r["video_path"]
-        total_secs = 0.0  # duration info not available post-cleanup; omit
-        print(f"  OK  {r['slug']:40s}  {video_path}", file=sys.stderr)
+        duration: float = r["total_duration_sec"]
+        print(f"  OK  {r['slug']:40s}  {duration:.1f}s  {video_path}", file=sys.stderr)
     for slug, err in failures:
         print(f"  ERR {slug:40s}  {err}", file=sys.stderr)
 
