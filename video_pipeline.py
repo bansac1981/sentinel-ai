@@ -808,10 +808,10 @@ def build_ffmpeg_command(
         srt_escaped = srt_escaped[0] + "\\:" + srt_escaped[2:]
     sub_filter = (
         f"{last_out}subtitles={srt_escaped}:"
-        f"force_style='FontSize=11,FontName=Arial,"
+        f"force_style='FontSize=12,FontName=Arial,"
         f"PrimaryColour=&H00FFFFFF,BackColour=&H80000000,"
         f"OutlineColour=&H00000000,Outline=1,Shadow=1,"
-        f"Alignment=2,MarginV=180,MarginL=60,MarginR=60'[vout]"
+        f"Alignment=2,MarginV=60,MarginL=80,MarginR=80'[vout]"
     )
     filters.append(sub_filter)
 
