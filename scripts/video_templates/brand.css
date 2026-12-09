@@ -118,12 +118,12 @@ p  { font-size: 32px; line-height: 1.5; }
 /* ── Watermark ──────────────────────────────────────────────────────────────── */
 .watermark {
   position:   absolute;
-  bottom:     360px;
+  bottom:     420px;
   right:      60px;
-  font-size:  32px;
+  font-size:  36px;
   font-weight: 800;
-  letter-spacing: 0.18em;
-  color:      rgba(255, 59, 59, 0.45);
+  letter-spacing: 0.2em;
+  color:      rgba(255, 59, 59, 0.55);
   text-transform: uppercase;
   user-select: none;
 }
@@ -145,8 +145,14 @@ p  { font-size: 32px; line-height: 1.5; }
 .card-content {
   position:   relative;
   z-index:    1;
-  height:     calc(100% - 350px);  /* Reserve bottom 350px for burned-in captions */
+  height:     calc(100% - 420px);  /* Reserve bottom 420px for burned-in captions */
   display:    flex;
   flex-direction: column;
   overflow:   hidden;
+}
+
+/* Framework chips at bottom of card content — bigger and more visible */
+.framework-chip {
+  font-size:   26px;
+  padding:     10px 24px;
 }

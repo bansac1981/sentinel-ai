@@ -484,11 +484,15 @@ def generate_srt_captions(scenes: list[dict]) -> str:
 
         # Split narration into short readable segments
         segments = _split_narration_into_segments(narration)
-        segment_duration = duration / len(segments)
 
-        for segment in segments:
+        # Weight each segment's duration by its word count for better sync
+        word_counts = [max(len(seg.split()), 1) for seg in segments]
+        total_words = sum(word_counts)
+
+        for segment, wc in zip(segments, word_counts):
+            seg_duration = duration * (wc / total_words)
             start_ts = _seconds_to_srt_timestamp(offset)
-            end_ts = _seconds_to_srt_timestamp(offset + segment_duration)
+            end_ts = _seconds_to_srt_timestamp(offset + seg_duration)
 
             lines.append(str(seq))
             lines.append(f"{start_ts} --> {end_ts}")
@@ -496,7 +500,7 @@ def generate_srt_captions(scenes: list[dict]) -> str:
             lines.append("")  # blank line between entries
 
             seq += 1
-            offset += segment_duration
+            offset += seg_duration
 
     return "\n".join(lines)
 
