@@ -23,6 +23,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      id-token: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -41,35 +42,16 @@ jobs:
       - name: Install ffmpeg
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
 
-      # Uncomment this step if using Option A (Service Account Key):
-      # - name: Set up GCP credentials
-      #   run: |
-      #     echo "${{ secrets.GOOGLE_APPLICATION_CREDENTIALS_JSON }}" > /tmp/gcp-key.json
-
-      # Uncomment this step if using Option B (Workload Identity Federation):
-      # - name: Authenticate to Google Cloud (WIF)
-      #   uses: google-github-actions/auth@v2
-      #   with:
-      #     workload_identity_provider: ${{ secrets.WIF_PROVIDER }}
-      #     service_account_email: ${{ secrets.WIF_SERVICE_ACCOUNT }}
+      - name: Authenticate to Google Cloud (WIF)
+        uses: 'google-github-actions/auth@v2'
+        with:
+          workload_identity_provider: 'projects/742662365824/locations/global/workloadIdentityPools/gtg-pool/providers/github-provider'
+          service_account: 'google-seo-indexer@fiery-tribute-493613-r1.iam.gserviceaccount.com'
 
       - name: Generate videos
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           VIDEO_CLAUDE_MODEL: ${{ vars.VIDEO_CLAUDE_MODEL || 'claude-sonnet-4-6' }}
-          # GCP Authentication for Google TTS:
-          # Option A (Service Account Key - simplest):
-          #   1. Create a GCP service account with Cloud Text-to-Speech API access
-          #   2. Create and download a JSON key file
-          #   3. Add it as a GitHub secret named GOOGLE_APPLICATION_CREDENTIALS_JSON
-          #   4. Uncomment the line below:
-          # GOOGLE_APPLICATION_CREDENTIALS: /tmp/gcp-key.json
-          #
-          # Option B (Workload Identity Federation - more secure, no key to rotate):
-          #   1. Set up WIF following the pattern in deploy.yml
-          #   2. Use the existing OIDC token identity
-          #   3. Configure the service account with WIF enabled
-          #   4. Uncomment the google-github-actions/auth@v2 step below
         run: |
           mkdir -p videos
           python video_pipeline.py \
