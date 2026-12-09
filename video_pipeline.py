@@ -740,16 +740,17 @@ def build_ffmpeg_command(
     # ── filter_complex ────────────────────────────────────────────────────────
     filters: list[str] = []
 
-    # 1. Zoompan per scene
-    for i, dur in enumerate(durations):
-        frames = int(dur * 30)  # fps=30
-        zp = (
-            f"[{i}:v]zoompan=z='min(zoom+0.0005,1.15)':d={frames}:"
-            f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=1080x1920:fps=30[v{i}]"
+    # 1. Scale each input to exact output size and set framerate
+    #    (Using scale+fps instead of zoompan — zoompan is too slow on
+    #    CI runners for 1080x1920 resolution, taking 15+ minutes per video.)
+    for i in range(n):
+        filters.append(
+            f"[{i}:v]scale=1080:1920:force_original_aspect_ratio=decrease,"
+            f"pad=1080:1920:(ow-iw)/2:(oh-ih)/2:color=#0a0a0f,"
+            f"setsar=1,fps=30[v{i}]"
         )
-        filters.append(zp)
 
-    # 2. Xfade chain between adjacent zoompan outputs
+    # 2. Xfade chain between adjacent scene outputs
     # offset[i] = sum(durations[0:i+1]) - (i+1) * crossfade_duration
     for i in range(n - 1):
         offset = round(sum(durations[: i + 1]) - (i + 1) * crossfade_duration, 4)

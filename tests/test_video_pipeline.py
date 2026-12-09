@@ -751,9 +751,9 @@ def test_build_ffmpeg_command_basic_structure(tmp_path):
         f"Last argument must be output path, got {cmd[-1]!r}"
     )
 
-    # filter_complex includes zoompan and xfade
+    # filter_complex includes scale and xfade
     cmd_str = " ".join(cmd)
-    assert "zoompan" in cmd_str, "Command must contain zoompan filter"
+    assert "scale=1080:1920" in cmd_str, "Command must contain scale filter"
     assert "xfade" in cmd_str, "Command must contain xfade transition"
 
 
