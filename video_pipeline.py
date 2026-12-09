@@ -28,9 +28,16 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
+
+try:
+    import anthropic as _anthropic
+except ImportError:  # pragma: no cover — only absent in dev without Anthropic SDK
+    _anthropic = None  # type: ignore[assignment]
 
 try:
     from google.cloud import texttospeech
@@ -821,31 +828,222 @@ def assemble_video(
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# CLI
+# Main Orchestrator (Task 6)
+# ─────────────────────────────────────────────────────────────────────────────
+
+def process_article(
+    slug: str,
+    output_dir: Path,
+    posts_dir: Path,
+    voice: str = TTS_VOICE,
+    speaking_rate: float = TTS_SPEAKING_RATE,
+    model: str = VIDEO_CLAUDE_MODEL,
+) -> dict:
+    """Run the full video pipeline for one article slug.
+
+    Orchestrates:
+      1. Load article from Hugo posts directory.
+      2. Generate 4-scene narration script via Claude.
+      3. Synthesise per-scene MP3 audio and measure durations.
+      4. Write SRT captions file.
+      5. Render scene card PNGs via Playwright.
+      6. Concatenate scene audio files.
+      7. Assemble MP4 via ffmpeg.
+      8. Write metadata JSON to output_dir.
+      9. Clean up temporary working directory.
+
+    Args:
+        slug:          Hugo article slug.
+        output_dir:    Directory for final outputs (MP4 + metadata JSON).
+        posts_dir:     Directory containing Hugo markdown posts.
+        voice:         Google Cloud TTS voice name.
+        speaking_rate: TTS speaking rate multiplier.
+        model:         Claude model identifier.
+
+    Returns:
+        Dict with:
+          ``video_path`` (Path): path to the assembled MP4.
+          ``metadata`` (dict): youtube_title, youtube_description,
+                               youtube_tags, linkedin_post.
+
+    Raises:
+        FileNotFoundError: If the article slug is not found in posts_dir.
+        ImportError:       If the Anthropic SDK is not installed.
+        ImportError:       If google-cloud-texttospeech is not installed.
+        ImportError:       If playwright is not installed.
+        subprocess.CalledProcessError: If ffmpeg or ffprobe fail.
+    """
+    if _anthropic is None:
+        raise ImportError(
+            "anthropic SDK is required. Install with: pip install anthropic"
+        )
+
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    # ── 1. Load article ───────────────────────────────────────────────────────
+    print(f"[video_pipeline] Loading article: {slug!r}", file=sys.stderr)
+    article = load_article(slug, Path(posts_dir))
+    print(f"[video_pipeline]   Title: {article['title']!r}", file=sys.stderr)
+
+    # ── 2. Generate script ────────────────────────────────────────────────────
+    print("[video_pipeline] Generating script …", file=sys.stderr)
+    client = _anthropic.Anthropic()
+    script = generate_script(article, client, model)
+    print(f"[video_pipeline]   YouTube title: {script['youtube_title']!r}", file=sys.stderr)
+
+    # Use a temp dir for all intermediate artefacts
+    work_dir_str = tempfile.mkdtemp(prefix=f"vp_{slug}_")
+    work_dir = Path(work_dir_str)
+
+    try:
+        # ── 3. Synthesise audio ───────────────────────────────────────────────
+        print("[video_pipeline] Generating scene audio …", file=sys.stderr)
+        scenes = generate_scene_audio(script["scenes"], work_dir, voice, speaking_rate)
+        total_duration = sum(s["audio_duration_sec"] for s in scenes)
+        print(f"[video_pipeline]   Total duration: {total_duration:.1f}s", file=sys.stderr)
+
+        # ── 4. Write SRT captions ─────────────────────────────────────────────
+        print("[video_pipeline] Writing captions …", file=sys.stderr)
+        srt_content = generate_srt_captions(scenes)
+        srt_path = work_dir / "captions.srt"
+        srt_path.write_text(srt_content, encoding="utf-8")
+
+        # ── 5. Render scene card PNGs ─────────────────────────────────────────
+        print("[video_pipeline] Rendering scene cards …", file=sys.stderr)
+        card_paths = render_scene_cards(script, article, work_dir)
+
+        # ── 6. Concatenate audio ──────────────────────────────────────────────
+        print("[video_pipeline] Concatenating audio …", file=sys.stderr)
+        audio_paths = [s["audio_path"] for s in scenes]
+        concat_audio_path = work_dir / "audio.mp3"
+        concat_audio_files(audio_paths, concat_audio_path)
+
+        # ── 7. Assemble MP4 ───────────────────────────────────────────────────
+        print("[video_pipeline] Assembling video …", file=sys.stderr)
+        output_path = output_dir / f"{slug}.mp4"
+        assemble_video(card_paths, scenes, srt_path, output_path)
+        print(f"[video_pipeline]   Video written: {output_path}", file=sys.stderr)
+
+        # ── 8. Write metadata JSON ────────────────────────────────────────────
+        metadata = {
+            "youtube_title":       script.get("youtube_title", ""),
+            "youtube_description": script.get("youtube_description", ""),
+            "youtube_tags":        script.get("youtube_tags", []),
+            "linkedin_post":       script.get("linkedin_post", ""),
+        }
+        metadata_path = output_dir / f"{slug}_metadata.json"
+        metadata_path.write_text(
+            json.dumps(metadata, indent=2, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        print(f"[video_pipeline]   Metadata written: {metadata_path}", file=sys.stderr)
+
+    finally:
+        # ── 9. Clean up temp dir ──────────────────────────────────────────────
+        try:
+            shutil.rmtree(work_dir_str, ignore_errors=True)
+        except Exception:  # pragma: no cover — best-effort cleanup
+            pass
+
+    return {"video_path": output_path, "metadata": metadata}
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# CLI (Task 6)
 # ─────────────────────────────────────────────────────────────────────────────
 
 def main() -> None:
+    """CLI entrypoint for the video pipeline.
+
+    Usage::
+
+        python video_pipeline.py --slugs slug1,slug2 [--output-dir DIR]
+                                  [--posts-dir DIR] [--voice VOICE]
+                                  [--speaking-rate RATE] [--model MODEL]
+
+    Exits 0 if all slugs succeed, 1 if any fail.
+    """
     parser = argparse.ArgumentParser(
-        description="Grid the Grey — Shorts Video Pipeline"
+        description="Grid the Grey — Shorts Video Pipeline",
+        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     parser.add_argument(
-        "--slug",
+        "--slugs",
         required=True,
-        help="Article slug to process (e.g. 'ai-agents-leak-credentials')",
+        help="Comma-separated list of article slugs to process",
+    )
+    parser.add_argument(
+        "--output-dir",
+        type=Path,
+        default=Path("videos"),
+        metavar="DIR",
+        help="Directory for output MP4s and metadata JSON files",
     )
     parser.add_argument(
         "--posts-dir",
         type=Path,
         default=POSTS_DIR,
-        help=f"Path to Hugo posts directory (default: {POSTS_DIR})",
+        metavar="DIR",
+        help="Path to Hugo posts directory",
+    )
+    parser.add_argument(
+        "--voice",
+        default=TTS_VOICE,
+        help="Google Cloud TTS voice name",
+    )
+    parser.add_argument(
+        "--speaking-rate",
+        type=float,
+        default=TTS_SPEAKING_RATE,
+        metavar="RATE",
+        help="TTS speaking rate multiplier",
+    )
+    parser.add_argument(
+        "--model",
+        default=VIDEO_CLAUDE_MODEL,
+        help="Claude model identifier",
     )
     args = parser.parse_args()
 
-    article = load_article(args.slug, args.posts_dir)
-    print(f"[video_pipeline] Loaded: {article['title']!r}", file=sys.stderr)
-    print(f"[video_pipeline] Threat level: {article['threat_level']}", file=sys.stderr)
-    print(f"[video_pipeline] Article URL: {article['article_url']}", file=sys.stderr)
-    print(f"[video_pipeline] TL;DR: {article['tldr_what']}", file=sys.stderr)
+    slugs = [s.strip() for s in args.slugs.split(",") if s.strip()]
+    if not slugs:
+        print("ERROR: --slugs must be a non-empty comma-separated list.", file=sys.stderr)
+        sys.exit(1)
+
+    results: list[dict] = []
+    failures: list[tuple[str, str]] = []
+
+    for slug in slugs:
+        print(f"\n{'=' * 60}", file=sys.stderr)
+        print(f"[video_pipeline] Processing slug: {slug}", file=sys.stderr)
+        try:
+            result = process_article(
+                slug=slug,
+                output_dir=args.output_dir,
+                posts_dir=args.posts_dir,
+                voice=args.voice,
+                speaking_rate=args.speaking_rate,
+                model=args.model,
+            )
+            results.append({"slug": slug, **result})
+        except Exception as exc:  # noqa: BLE001
+            msg = f"{type(exc).__name__}: {exc}"
+            print(f"[video_pipeline] FAILED {slug}: {msg}", file=sys.stderr)
+            failures.append((slug, msg))
+
+    # ── Summary ───────────────────────────────────────────────────────────────
+    print(f"\n{'=' * 60}", file=sys.stderr)
+    print(f"[video_pipeline] Summary: {len(results)} succeeded, {len(failures)} failed", file=sys.stderr)
+    for r in results:
+        video_path: Path = r["video_path"]
+        total_secs = 0.0  # duration info not available post-cleanup; omit
+        print(f"  OK  {r['slug']:40s}  {video_path}", file=sys.stderr)
+    for slug, err in failures:
+        print(f"  ERR {slug:40s}  {err}", file=sys.stderr)
+
+    if failures:
+        sys.exit(1)
 
 
 if __name__ == "__main__":
