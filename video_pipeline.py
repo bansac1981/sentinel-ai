@@ -423,12 +423,43 @@ def _seconds_to_srt_timestamp(total_seconds: float) -> str:
     return f"{hours:02d}:{mins:02d}:{secs:02d},{ms:03d}"
 
 
+def _split_narration_into_segments(narration: str) -> list[str]:
+    """Split narration text into short caption segments (1-2 sentences each).
+
+    Splits on sentence boundaries (. ! ?) and groups into segments of
+    roughly 8-12 words each for readable on-screen captions.
+    """
+    import re
+    # Split on sentence boundaries, keeping the delimiter
+    sentences = re.split(r'(?<=[.!?])\s+', narration.strip())
+    segments: list[str] = []
+    current = ""
+    for sentence in sentences:
+        if not sentence:
+            continue
+        if current and len((current + " " + sentence).split()) > 12:
+            segments.append(current.strip())
+            current = sentence
+        else:
+            current = (current + " " + sentence).strip() if current else sentence
+    if current.strip():
+        segments.append(current.strip())
+    # If no sentence boundaries found, split by word count
+    if len(segments) <= 1 and len(narration.split()) > 12:
+        words = narration.split()
+        segments = []
+        for i in range(0, len(words), 10):
+            segments.append(" ".join(words[i:i + 10]))
+    return segments if segments else [narration.strip()]
+
+
 def generate_srt_captions(scenes: list[dict]) -> str:
     """Generate an SRT-formatted caption string from a list of scenes.
 
-    Each scene with a non-empty ``narration`` produces one SRT entry.  Scenes
-    with empty narration are skipped.  Timestamps are cumulative, derived from
-    the ``audio_duration_sec`` field of each scene (clamped durations).
+    Each scene's narration is split into short segments (1-2 sentences)
+    distributed evenly across the scene's duration for readable captions.
+    Scenes with empty narration are skipped but their duration still
+    advances the clock.
 
     Args:
         scenes: List of scene dicts.  Each must have:
@@ -451,16 +482,21 @@ def generate_srt_captions(scenes: list[dict]) -> str:
             offset += duration
             continue
 
-        start_ts = _seconds_to_srt_timestamp(offset)
-        end_ts = _seconds_to_srt_timestamp(offset + duration)
+        # Split narration into short readable segments
+        segments = _split_narration_into_segments(narration)
+        segment_duration = duration / len(segments)
 
-        lines.append(str(seq))
-        lines.append(f"{start_ts} --> {end_ts}")
-        lines.append(narration)
-        lines.append("")  # blank line between entries
+        for segment in segments:
+            start_ts = _seconds_to_srt_timestamp(offset)
+            end_ts = _seconds_to_srt_timestamp(offset + segment_duration)
 
-        seq += 1
-        offset += duration
+            lines.append(str(seq))
+            lines.append(f"{start_ts} --> {end_ts}")
+            lines.append(segment)
+            lines.append("")  # blank line between entries
+
+            seq += 1
+            offset += segment_duration
 
     return "\n".join(lines)
 
@@ -772,8 +808,10 @@ def build_ffmpeg_command(
         srt_escaped = srt_escaped[0] + "\\:" + srt_escaped[2:]
     sub_filter = (
         f"{last_out}subtitles={srt_escaped}:"
-        f"force_style='FontSize=24,PrimaryColour=&H00FFFFFF,"
-        f"OutlineColour=&H00000000,Outline=2,Alignment=2,MarginV=120'[vout]"
+        f"force_style='FontSize=11,FontName=Arial,"
+        f"PrimaryColour=&H00FFFFFF,BackColour=&H80000000,"
+        f"OutlineColour=&H00000000,Outline=1,Shadow=1,"
+        f"Alignment=2,MarginV=180,MarginL=60,MarginR=60'[vout]"
     )
     filters.append(sub_filter)
 
@@ -788,6 +826,7 @@ def build_ffmpeg_command(
         "-map", "[vout]",
         "-map", f"{audio_input_idx}:a",
         "-c:v", "libx264",
+        "-pix_fmt", "yuv420p",
         "-preset", "medium",
         "-crf", "23",
         "-c:a", "aac",
