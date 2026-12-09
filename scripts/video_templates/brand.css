@@ -1,8 +1,8 @@
 /* ── Grid the Grey — Brand CSS for Video Cards ─────────────────────────────
    Video dimensions: 1080 × 1920 px (9:16 vertical)
-   NOTE: This file is included inline into base.html via Jinja2 {% include %}.
+   NOTE: This file is included inline into base.html via Jinja2 include tag.
    Playwright renders cards from an HTML string, so external CSS cannot be
-   referenced by URL — it must be embedded in the <style> tag.
+   referenced by URL — it must be embedded in a style tag.
    ─────────────────────────────────────────────────────────────────────────── */
 
 /* ── Design Tokens ─────────────────────────────────────────────────────────── */
