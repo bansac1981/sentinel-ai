@@ -1,0 +1,86 @@
+name: Generate Video Short
+
+on:
+  workflow_dispatch:
+    inputs:
+      slugs:
+        description: 'Article slug(s), comma-separated'
+        required: true
+        type: string
+      voice:
+        description: 'Google TTS voice name'
+        required: false
+        default: 'en-US-Neural2-D'
+        type: string
+      speaking_rate:
+        description: 'TTS speaking rate (0.5-2.0)'
+        required: false
+        default: '1.05'
+        type: string
+
+jobs:
+  generate-video:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          pip install -r video-requirements.txt
+          pip install playwright
+          playwright install chromium --with-deps
+
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+
+      - name: Generate videos
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          VIDEO_CLAUDE_MODEL: ${{ vars.VIDEO_CLAUDE_MODEL || 'claude-sonnet-4-6' }}
+          # GCP Authentication for Google TTS:
+          # Option A (Service Account Key - simplest):
+          #   1. Create a GCP service account with Cloud Text-to-Speech API access
+          #   2. Create and download a JSON key file
+          #   3. Add it as a GitHub secret named GOOGLE_APPLICATION_CREDENTIALS_JSON
+          #   4. Uncomment the line below:
+          # GOOGLE_APPLICATION_CREDENTIALS: /tmp/gcp-key.json
+          #
+          # Option B (Workload Identity Federation - more secure, no key to rotate):
+          #   1. Set up WIF following the pattern in deploy.yml
+          #   2. Use the existing OIDC token identity
+          #   3. Configure the service account with WIF enabled
+          #   4. Uncomment the google-github-actions/auth@v2 step below
+        run: |
+          mkdir -p videos
+          python video_pipeline.py \
+            --slugs "${{ github.event.inputs.slugs }}" \
+            --voice "${{ github.event.inputs.voice }}" \
+            --speaking-rate "${{ github.event.inputs.speaking_rate }}" \
+            --output-dir videos/
+
+      # Uncomment this step if using Option A (Service Account Key):
+      # - name: Set up GCP credentials
+      #   run: |
+      #     echo "${{ secrets.GOOGLE_APPLICATION_CREDENTIALS_JSON }}" > /tmp/gcp-key.json
+
+      # Uncomment this step if using Option B (Workload Identity Federation):
+      # - name: Authenticate to Google Cloud (WIF)
+      #   uses: google-github-actions/auth@v2
+      #   with:
+      #     workload_identity_provider: ${{ secrets.WIF_PROVIDER }}
+      #     service_account_email: ${{ secrets.WIF_SERVICE_ACCOUNT }}
+
+      - name: Upload video artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: video-shorts-${{ github.run_number }}
+          path: videos/
+          retention-days: 30
