@@ -53,6 +53,18 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           VIDEO_CLAUDE_MODEL: ${{ vars.VIDEO_CLAUDE_MODEL || 'claude-sonnet-4-6' }}
         run: |
+          # Pre-render any category background animations that have HTML but no MP4
+          for html in scripts/video_templates/bg_*.html; do
+            [ -f "$html" ] || continue
+            mp4="${html%.html}.mp4"
+            if [ ! -f "$mp4" ]; then
+              echo "Rendering background: $(basename $html) → $(basename $mp4)"
+              python render_bg.py \
+                --category "$(basename $html .html | sed 's/^bg_//')" \
+                --output "$mp4" --duration 5 --fps 24
+            fi
+          done
+
           mkdir -p videos
           python video_pipeline.py \
             --slugs "${{ github.event.inputs.slugs }}" \

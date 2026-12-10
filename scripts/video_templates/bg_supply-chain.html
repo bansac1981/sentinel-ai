@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=1080, initial-scale=1.0"/>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body {
+    width: 1080px;
+    height: 1920px;
+    overflow: hidden;
+    background: #0a0a0f;
+  }
+
+  /* Animated supply-chain grid — interlocking nodes and flow lines */
+  .bg-container {
+    position: absolute;
+    inset: 0;
+    opacity: 0.18;
+    overflow: hidden;
+  }
+
+  /* Vertical flow lines — representing pipeline stages */
+  .flow-line {
+    position: absolute;
+    width: 1px;
+    height: 100%;
+    background: linear-gradient(
+      to bottom,
+      transparent 0%,
+      rgba(255, 140, 0, 0.6) 20%,
+      rgba(255, 140, 0, 0.3) 50%,
+      rgba(255, 140, 0, 0.6) 80%,
+      transparent 100%
+    );
+    animation: flowDown var(--speed) linear infinite;
+  }
+
+  @keyframes flowDown {
+    0% { transform: translateY(-100%); }
+    100% { transform: translateY(100%); }
+  }
+
+  /* Horizontal connection lines */
+  .connect-line {
+    position: absolute;
+    height: 1px;
+    background: linear-gradient(
+      to right,
+      transparent 0%,
+      rgba(255, 140, 0, 0.4) 30%,
+      rgba(255, 140, 0, 0.4) 70%,
+      transparent 100%
+    );
+    animation: flowRight var(--speed) linear infinite;
+  }
+
+  @keyframes flowRight {
+    0% { transform: translateX(-100%); }
+    100% { transform: translateX(100%); }
+  }
+
+  /* Chain nodes — circles at intersections */
+  .node {
+    position: absolute;
+    width: var(--size);
+    height: var(--size);
+    border: 2px solid rgba(255, 140, 0, 0.5);
+    border-radius: 50%;
+    animation: pulse var(--speed) ease-in-out infinite;
+  }
+
+  .node::after {
+    content: '';
+    position: absolute;
+    inset: 4px;
+    border-radius: 50%;
+    background: rgba(255, 140, 0, 0.15);
+  }
+
+  @keyframes pulse {
+    0%, 100% { opacity: 0.3; transform: scale(1); }
+    50% { opacity: 0.8; transform: scale(1.15); }
+  }
+
+  /* Diagonal chain links */
+  .chain-link {
+    position: absolute;
+    width: 60px;
+    height: 30px;
+    border: 2px solid rgba(255, 140, 0, 0.3);
+    border-radius: 15px;
+    transform: rotate(var(--angle));
+    animation: chainPulse var(--speed) ease-in-out infinite;
+  }
+
+  @keyframes chainPulse {
+    0%, 100% { opacity: 0.2; }
+    50% { opacity: 0.6; }
+  }
+
+  /* Hexagonal grid overlay — subtle */
+  .hex-grid {
+    position: absolute;
+    inset: 0;
+    opacity: 0.08;
+    background-image:
+      linear-gradient(60deg, rgba(255,140,0,0.3) 1px, transparent 1px),
+      linear-gradient(-60deg, rgba(255,140,0,0.3) 1px, transparent 1px),
+      linear-gradient(0deg, rgba(255,140,0,0.15) 1px, transparent 1px);
+    background-size: 120px 208px, 120px 208px, 120px 208px;
+    background-position: 0 0, 60px 104px, 0 0;
+  }
+
+  /* Scanning sweep — slow horizontal */
+  .sweep {
+    position: absolute;
+    top: 0;
+    width: 300px;
+    height: 100%;
+    background: linear-gradient(
+      to right,
+      transparent,
+      rgba(255, 140, 0, 0.06),
+      transparent
+    );
+    animation: sweepH 8s linear infinite;
+  }
+
+  @keyframes sweepH {
+    0% { left: -300px; }
+    100% { left: 1380px; }
+  }
+</style>
+</head>
+<body>
+<div class="bg-container">
+
+  <!-- Hexagonal grid -->
+  <div class="hex-grid"></div>
+
+  <!-- Vertical flow lines (pipeline stages) -->
+  <div class="flow-line" style="left: 120px; --speed: 6s;"></div>
+  <div class="flow-line" style="left: 320px; --speed: 8s; animation-delay: -2s;"></div>
+  <div class="flow-line" style="left: 540px; --speed: 7s; animation-delay: -4s;"></div>
+  <div class="flow-line" style="left: 760px; --speed: 9s; animation-delay: -1s;"></div>
+  <div class="flow-line" style="left: 960px; --speed: 6.5s; animation-delay: -3s;"></div>
+
+  <!-- Horizontal connections -->
+  <div class="connect-line" style="top: 300px; left: 0; width: 100%; --speed: 10s;"></div>
+  <div class="connect-line" style="top: 650px; left: 0; width: 100%; --speed: 12s; animation-delay: -5s;"></div>
+  <div class="connect-line" style="top: 1000px; left: 0; width: 100%; --speed: 9s; animation-delay: -3s;"></div>
+  <div class="connect-line" style="top: 1350px; left: 0; width: 100%; --speed: 11s; animation-delay: -7s;"></div>
+  <div class="connect-line" style="top: 1700px; left: 0; width: 100%; --speed: 8s; animation-delay: -2s;"></div>
+
+  <!-- Chain nodes at intersections -->
+  <div class="node" style="left: 108px; top: 288px; --size: 24px; --speed: 3s;"></div>
+  <div class="node" style="left: 308px; top: 638px; --size: 20px; --speed: 4s; animation-delay: -1s;"></div>
+  <div class="node" style="left: 528px; top: 988px; --size: 28px; --speed: 3.5s; animation-delay: -2s;"></div>
+  <div class="node" style="left: 748px; top: 638px; --size: 22px; --speed: 4.5s; animation-delay: -0.5s;"></div>
+  <div class="node" style="left: 948px; top: 1338px; --size: 20px; --speed: 3s; animation-delay: -1.5s;"></div>
+  <div class="node" style="left: 328px; top: 1338px; --size: 26px; --speed: 5s; animation-delay: -3s;"></div>
+  <div class="node" style="left: 748px; top: 288px; --size: 18px; --speed: 3.5s; animation-delay: -2s;"></div>
+  <div class="node" style="left: 118px; top: 1688px; --size: 22px; --speed: 4s; animation-delay: -1s;"></div>
+  <div class="node" style="left: 538px; top: 1688px; --size: 20px; --speed: 3s; animation-delay: -4s;"></div>
+  <div class="node" style="left: 948px; top: 988px; --size: 24px; --speed: 4.5s; animation-delay: -2.5s;"></div>
+
+  <!-- Chain links -->
+  <div class="chain-link" style="left: 180px; top: 460px; --angle: 35deg; --speed: 5s;"></div>
+  <div class="chain-link" style="left: 400px; top: 820px; --angle: -25deg; --speed: 6s; animation-delay: -2s;"></div>
+  <div class="chain-link" style="left: 620px; top: 1150px; --angle: 45deg; --speed: 4.5s; animation-delay: -1s;"></div>
+  <div class="chain-link" style="left: 840px; top: 500px; --angle: -40deg; --speed: 7s; animation-delay: -3s;"></div>
+  <div class="chain-link" style="left: 200px; top: 1500px; --angle: 20deg; --speed: 5.5s; animation-delay: -4s;"></div>
+  <div class="chain-link" style="left: 700px; top: 1550px; --angle: -30deg; --speed: 6s; animation-delay: -1.5s;"></div>
+
+  <!-- Scanning sweep -->
+  <div class="sweep"></div>
+
+</div>
+</body>
+</html>

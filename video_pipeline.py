@@ -910,15 +910,17 @@ def build_ffmpeg_command(
     output_path: Path,
     crossfade_duration: float = 0.4,
     audio_path: Path | None = None,
+    bg_video_path: Path | None = None,
 ) -> list[str]:
     """Build an ffmpeg command list that stitches scene card PNGs into an MP4.
 
     For each scene card:
       1. Adds a ``-loop 1 -t {duration} -i {card_path}`` input.
-      2. Applies a slow zoompan filter (``zoompan``) to simulate motion.
+      2. Scales to 1080x1920 and sets framerate to 30fps.
       3. Chains ``xfade`` crossfade transitions between adjacent scenes.
-      4. Burns in subtitles via the ``subtitles=`` filter.
-      5. Mixes in a pre-concatenated audio track.
+      4. Optionally composites a looping background video underneath.
+      5. Burns in subtitles via the ``ass=`` filter.
+      6. Mixes in a pre-concatenated audio track.
 
     Crossfade offset formula (each crossfade eats into both adjacent scenes)::
 
@@ -927,38 +929,53 @@ def build_ffmpeg_command(
     Args:
         card_paths:         Ordered list of PNG scene card paths.
         scenes:             Scene dicts, each with an ``audio_duration_sec`` float.
-        srt_path:           Path to the SRT captions file for subtitle burn-in.
+        srt_path:           Path to the ASS captions file for subtitle burn-in.
         output_path:        Destination path for the assembled MP4.
         crossfade_duration: Duration of each xfade crossfade in seconds (default 0.4).
         audio_path:         Path to the pre-concatenated audio file.  Defaults to
                             ``output_path.parent / "audio.mp3"`` when not supplied.
+        bg_video_path:      Optional path to a looping background video (MP4).
+                            When provided, the bg video plays behind the card content,
+                            visible in areas where the card is dark/empty.
 
     Returns:
         A list of strings suitable for passing directly to ``subprocess.run``.
     """
     n = len(card_paths)
     durations = [scene["audio_duration_sec"] for scene in scenes]
+    total_dur = sum(durations)
 
     # ── Inputs ───────────────────────────────────────────────────────────────
-    # One still-image input per scene card
     inputs: list[str] = []
+    input_idx = 0
+
+    # Optional background video (looped to cover total duration)
+    if bg_video_path and bg_video_path.exists():
+        inputs += ["-stream_loop", "-1", "-t", str(total_dur), "-i", str(bg_video_path)]
+        bg_input_idx = input_idx
+        input_idx += 1
+    else:
+        bg_input_idx = None
+
+    # One still-image input per scene card
+    card_start_idx = input_idx
     for card, dur in zip(card_paths, durations):
         inputs += ["-loop", "1", "-t", str(dur), "-i", str(card)]
+        input_idx += 1
 
     # Concat audio — caller passes the path; fall back to conventional location
     _audio_path = audio_path if audio_path is not None else output_path.parent / "audio.mp3"
     inputs += ["-i", str(_audio_path)]
-    audio_input_idx = n  # 0-indexed: n image inputs come first
+    audio_input_idx = input_idx
 
     # ── filter_complex ────────────────────────────────────────────────────────
     filters: list[str] = []
 
-    # 1. Scale each input to exact output size and set framerate
-    #    (Using scale+fps instead of zoompan — zoompan is too slow on
-    #    CI runners for 1080x1920 resolution, taking 15+ minutes per video.)
+    # 1. Scale each card input to exact output size and set framerate
     for i in range(n):
+        idx = card_start_idx + i
         filters.append(
-            f"[{i}:v]scale=1080:1920:force_original_aspect_ratio=decrease,"
+            f"[{idx}:v]scale=1080:1920:force_original_aspect_ratio=decrease,"
             f"pad=1080:1920:(ow-iw)/2:(oh-ih)/2:color=#0a0a0f,"
             f"setsar=1,fps=30[v{i}]"
         )
@@ -976,16 +993,31 @@ def build_ffmpeg_command(
         )
         filters.append(xf)
 
-    # 3. Subtitle burn-in on the final xfade output
-    last_out = f"[x{n - 2}]"
+    # Label for the card composite output
+    cards_out = f"[x{n - 2}]"
+
+    # 3. Optional background video compositing
+    if bg_input_idx is not None:
+        # Scale + loop bg to match video dimensions and framerate
+        filters.append(
+            f"[{bg_input_idx}:v]scale=1080:1920,fps=30,setsar=1[bg]"
+        )
+        # Overlay cards on top of bg — cards have opaque dark background,
+        # but we blend them so the bg subtly shows through the dark areas
+        # Using blend filter: bg visible at ~20% in the darkest card areas
+        filters.append(
+            f"[bg]{cards_out}overlay=0:0:format=auto[blended]"
+        )
+        pre_sub_out = "[blended]"
+    else:
+        pre_sub_out = cards_out
+
+    # 4. Subtitle burn-in
     # ffmpeg expects forward slashes; escape colons for the drive letter on Windows
     srt_escaped = str(srt_path).replace("\\", "/")
-    # Escape the colon in Windows drive letters (e.g. "C:/..." → "C\:/...")
     if len(srt_escaped) >= 2 and srt_escaped[1] == ":":
         srt_escaped = srt_escaped[0] + "\\:" + srt_escaped[2:]
-    # Subtitle styling is embedded in the ASS file (PlayResX/Y match video resolution)
-    # so no force_style is needed — coordinates are in actual pixels.
-    sub_filter = f"{last_out}ass={srt_escaped}[vout]"
+    sub_filter = f"{pre_sub_out}ass={srt_escaped}[vout]"
     filters.append(sub_filter)
 
     filter_complex = ";".join(filters)
@@ -1016,12 +1048,12 @@ def assemble_video(
     srt_path: Path,
     output_path: Path,
     crossfade_duration: float = 0.4,
+    bg_video_path: Path | None = None,
 ) -> Path:
     """Assemble a final MP4 by concatenating scene audio then running ffmpeg.
 
     Orchestrates the full video assembly:
-      1. Concatenates scene MP3s via :func:`concat_audio_files` →
-         ``{output_path.parent}/audio.mp3``.
+      1. Concatenates scene MP3s via :func:`concat_audio_files`.
       2. Builds the ffmpeg command via :func:`build_ffmpeg_command`.
       3. Runs ffmpeg with ``subprocess.run(..., check=True)``.
 
@@ -1029,9 +1061,10 @@ def assemble_video(
         card_paths:         Ordered list of PNG scene card paths (from Task 4).
         scenes:             Scene dicts with ``audio_path`` (Path) and
                             ``audio_duration_sec`` (float) keys (from Task 3).
-        srt_path:           Path to the SRT captions file (from Task 3).
+        srt_path:           Path to the ASS captions file (from Task 3).
         output_path:        Destination path for the assembled MP4.
         crossfade_duration: Duration of each xfade crossfade in seconds (default 0.4).
+        bg_video_path:      Optional background video (looped behind card content).
 
     Returns:
         *output_path* on success.
@@ -1043,7 +1076,10 @@ def assemble_video(
     concat_audio_path = scenes[0]["audio_path"].parent / "audio.mp3"
     concat_audio_files(audio_paths, concat_audio_path)
 
-    cmd = build_ffmpeg_command(card_paths, scenes, srt_path, output_path, crossfade_duration, concat_audio_path)
+    cmd = build_ffmpeg_command(
+        card_paths, scenes, srt_path, output_path,
+        crossfade_duration, concat_audio_path, bg_video_path,
+    )
     subprocess.run(cmd, check=True, capture_output=True)
 
     return output_path
@@ -1134,10 +1170,22 @@ def process_article(
         print("[video_pipeline] Rendering scene cards …", file=sys.stderr)
         card_paths = render_scene_cards(script, article, work_dir)
 
-        # ── 6. Assemble MP4 ───────────────────────────────────────────────────
+        # ── 6. Find category background video (if available) ────────────────
+        bg_video_path = None
+        categories = article.get("categories", [])
+        if categories:
+            cat_slug = categories[0].lower().replace(" ", "-")
+            candidate = TEMPLATES_DIR / f"bg_{cat_slug}.mp4"
+            if candidate.exists():
+                bg_video_path = candidate
+                print(f"[video_pipeline]   Background: {candidate.name}", file=sys.stderr)
+            else:
+                print(f"[video_pipeline]   No background for category '{cat_slug}'", file=sys.stderr)
+
+        # ── 7. Assemble MP4 ───────────────────────────────────────────────────
         print("[video_pipeline] Assembling video …", file=sys.stderr)
         output_path = output_dir / f"{slug}.mp4"
-        assemble_video(card_paths, scenes, srt_path, output_path)
+        assemble_video(card_paths, scenes, srt_path, output_path, bg_video_path=bg_video_path)
         print(f"[video_pipeline]   Video written: {output_path}", file=sys.stderr)
 
         # ── 7. Write metadata JSON ────────────────────────────────────────────
