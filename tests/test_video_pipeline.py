@@ -536,7 +536,6 @@ def test_generate_scene_audio(tmp_path):
         mock_tts_module.AudioConfig = MagicMock(side_effect=lambda **kw: MagicMock())
         mock_tts_module.AudioEncoding.MP3 = "MP3"
         mock_tts_module.SynthesizeSpeechRequest = MagicMock(side_effect=lambda **kw: MagicMock())
-        mock_tts_module.SynthesizeSpeechRequest.TimepointType.SSML_MARK = "SSML_MARK"
 
         result = generate_scene_audio(
             scenes, tmp_path, voice="en-US-Neural2-D", speaking_rate=1.0

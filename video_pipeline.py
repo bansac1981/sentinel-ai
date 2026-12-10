@@ -406,13 +406,13 @@ def generate_scene_audio(
         )
 
         # Request with SSML_MARK time pointing for word-level timestamps
+        # TimepointType.SSML_MARK = 1 (use integer for compatibility across
+        # google-cloud-texttospeech versions where the enum may not be exposed)
         request = texttospeech.SynthesizeSpeechRequest(
             input=synthesis_input,
             voice=voice_params,
             audio_config=audio_config,
-            enable_time_pointing=[
-                texttospeech.SynthesizeSpeechRequest.TimepointType.SSML_MARK
-            ],
+            enable_time_pointing=[1],  # 1 = SSML_MARK
         )
         response = tts_client.synthesize_speech(request=request)
 
