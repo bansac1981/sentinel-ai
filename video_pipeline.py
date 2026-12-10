@@ -423,11 +423,11 @@ def _seconds_to_srt_timestamp(total_seconds: float) -> str:
     return f"{hours:02d}:{mins:02d}:{secs:02d},{ms:03d}"
 
 
-def _split_narration_into_segments(narration: str) -> list[str]:
-    """Split narration text into short caption segments (1-2 sentences each).
+def _split_narration_into_segments(narration: str, max_words: int = 7) -> list[str]:
+    """Split narration text into short caption segments for on-screen display.
 
-    Splits on sentence boundaries (. ! ?) and groups into segments of
-    roughly 8-12 words each for readable on-screen captions.
+    Splits on sentence boundaries (. ! ?) and keeps each segment to at most
+    *max_words* words so captions stay compact (roughly 1-2 lines on screen).
     """
     import re
     # Split on sentence boundaries, keeping the delimiter
@@ -437,20 +437,25 @@ def _split_narration_into_segments(narration: str) -> list[str]:
     for sentence in sentences:
         if not sentence:
             continue
-        if current and len((current + " " + sentence).split()) > 12:
+        if current and len((current + " " + sentence).split()) > max_words:
             segments.append(current.strip())
             current = sentence
         else:
             current = (current + " " + sentence).strip() if current else sentence
     if current.strip():
         segments.append(current.strip())
-    # If no sentence boundaries found, split by word count
-    if len(segments) <= 1 and len(narration.split()) > 12:
-        words = narration.split()
-        segments = []
-        for i in range(0, len(words), 10):
-            segments.append(" ".join(words[i:i + 10]))
-    return segments if segments else [narration.strip()]
+    # Break any remaining long segments by word count
+    final: list[str] = []
+    for seg in segments:
+        words = seg.split()
+        if len(words) <= max_words:
+            final.append(seg)
+        else:
+            for i in range(0, len(words), max_words):
+                chunk = " ".join(words[i:i + max_words])
+                if chunk:
+                    final.append(chunk)
+    return final if final else [narration.strip()]
 
 
 def generate_srt_captions(scenes: list[dict]) -> str:
@@ -815,7 +820,7 @@ def build_ffmpeg_command(
         f"force_style='FontSize=12,FontName=Arial,"
         f"PrimaryColour=&H00FFFFFF,BackColour=&H80000000,"
         f"OutlineColour=&H00000000,Outline=1,Shadow=1,"
-        f"Alignment=5,MarginV=80,MarginL=80,MarginR=80'[vout]"
+        f"Alignment=2,MarginV=380,MarginL=80,MarginR=80'[vout]"
     )
     filters.append(sub_filter)
 

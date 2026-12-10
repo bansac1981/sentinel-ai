@@ -443,24 +443,31 @@ def test_generate_srt_captions_format():
 
     # Split into entries — SRT entries are separated by blank lines
     entries = [e.strip() for e in srt.strip().split("\n\n") if e.strip()]
-    assert len(entries) == 4, f"Expected 4 SRT entries, got {len(entries)}"
+    # Narration is split into short segments (max 7 words), so more than 4 entries
+    assert len(entries) >= 4, f"Expected at least 4 SRT entries, got {len(entries)}"
 
     # First entry starts at 00:00:00,000
     assert "00:00:00,000" in entries[0], f"First entry should start at 00:00:00,000: {entries[0]}"
 
-    # Second entry starts at 00:00:08,500 (cumulative after 8.5s)
-    assert "00:00:08,500" in entries[1], f"Second entry should start at 00:00:08,500: {entries[1]}"
+    # Scene boundaries are present somewhere in the SRT
+    # Scene 2 starts at 8.5s, scene 3 at 25.2s, scene 4 at 37.5s
+    full_srt = srt
+    assert "00:00:08,500" in full_srt, "Scene 2 boundary at 8.5s should be present"
+    assert "00:00:25,200" in full_srt, "Scene 3 boundary at 25.2s should be present"
+    assert "00:00:37,500" in full_srt, "Scene 4 boundary at 37.5s should be present"
 
-    # Third entry starts at 00:00:25,200 (cumulative: 8.5 + 16.7 = 25.2)
-    assert "00:00:25,200" in entries[2], f"Third entry should start at 00:00:25,200: {entries[2]}"
-
-    # Fourth entry starts at 00:00:37,500 (cumulative: 25.2 + 12.3 = 37.5)
-    assert "00:00:37,500" in entries[3], f"Fourth entry should start at 00:00:37,500: {entries[3]}"
-
-    # Sequence numbers are correct
+    # Sequence numbers are sequential starting from 1
     assert entries[0].startswith("1\n"), f"First entry should start with sequence 1: {entries[0]}"
     assert entries[1].startswith("2\n"), f"Second entry should start with sequence 2: {entries[1]}"
     assert entries[2].startswith("3\n"), f"Third entry should start with sequence 3: {entries[2]}"
+
+    # Each segment should have at most ~7 words of caption text
+    for entry in entries:
+        lines = entry.split("\n")
+        if len(lines) >= 3:
+            caption_text = lines[2]
+            word_count = len(caption_text.split())
+            assert word_count <= 10, f"Caption too long ({word_count} words): {caption_text}"
     assert entries[3].startswith("4\n"), f"Fourth entry should start with sequence 4: {entries[3]}"
 
 
