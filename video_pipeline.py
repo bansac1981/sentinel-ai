@@ -998,15 +998,15 @@ def build_ffmpeg_command(
 
     # 3. Optional background video compositing
     if bg_input_idx is not None:
-        # Scale + loop bg to match video dimensions and framerate
+        # Scale bg to match video dimensions and set to 15% opacity
+        # Then overlay it ON TOP of the cards so the animation shows
+        # through subtly over the dark card backgrounds
         filters.append(
-            f"[{bg_input_idx}:v]scale=1080:1920,fps=30,setsar=1[bg]"
+            f"[{bg_input_idx}:v]scale=1080:1920,fps=30,setsar=1,"
+            f"format=rgba,colorchannelmixer=aa=0.15[bg_alpha]"
         )
-        # Overlay cards on top of bg — cards have opaque dark background,
-        # but we blend them so the bg subtly shows through the dark areas
-        # Using blend filter: bg visible at ~20% in the darkest card areas
         filters.append(
-            f"[bg]{cards_out}overlay=0:0:format=auto[blended]"
+            f"{cards_out}[bg_alpha]overlay=0:0:format=auto[blended]"
         )
         pre_sub_out = "[blended]"
     else:
