@@ -423,25 +423,26 @@ def _seconds_to_srt_timestamp(total_seconds: float) -> str:
     return f"{hours:02d}:{mins:02d}:{secs:02d},{ms:03d}"
 
 
-def _split_narration_into_segments(narration: str, group_size: int = 3) -> list[str]:
-    """Split narration into small word groups for dynamic on-screen captions.
+def _split_narration_into_segments(narration: str, max_words: int = 8) -> list[str]:
+    """Split narration into readable caption segments (max 8 words each).
 
-    Groups of *group_size* words (default 3) create a natural speech-rhythm
-    caption flow — the standard pattern for YouTube Shorts and Reels.
-    Respects sentence boundaries so a group never spans two sentences.
+    Splits on sentence boundaries first, then breaks long sentences into
+    chunks of *max_words*.  Each segment maps to one on-screen caption.
     """
     import re
-    # Split on sentence boundaries, keeping the delimiter attached
     sentences = re.split(r'(?<=[.!?])\s+', narration.strip())
     segments: list[str] = []
     for sentence in sentences:
         words = sentence.split()
         if not words:
             continue
-        for i in range(0, len(words), group_size):
-            chunk = " ".join(words[i:i + group_size])
-            if chunk:
-                segments.append(chunk)
+        if len(words) <= max_words:
+            segments.append(sentence.strip())
+        else:
+            for i in range(0, len(words), max_words):
+                chunk = " ".join(words[i:i + max_words])
+                if chunk:
+                    segments.append(chunk)
     return segments if segments else [narration.strip()]
 
 
@@ -487,7 +488,7 @@ def generate_srt_captions(scenes: list[dict]) -> str:
         "OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, "
         "ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
         "Alignment, MarginL, MarginR, MarginV, Encoding\n"
-        "Style: Default,Arial,76,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,"
+        "Style: Default,Arial,100,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,"
         "-1,0,0,0,100,100,0,0,1,2,1,"
         "2,100,100,700,1\n"
         "\n"
@@ -507,12 +508,25 @@ def generate_srt_captions(scenes: list[dict]) -> str:
             continue
 
         segments = _split_narration_into_segments(narration)
-        # Weight by character count (better proxy for speech duration than word count)
-        char_counts = [max(len(seg), 1) for seg in segments]
-        total_chars = sum(char_counts)
+        scene_end = offset + duration
 
-        for segment, cc in zip(segments, char_counts):
-            seg_duration = duration * (cc / total_chars)
+        # Hybrid timing weight: base per-word + char length + punctuation pauses
+        def _weight(text: str) -> float:
+            nw = len(text.split())
+            nc = len(text)
+            pauses = text.count(',') + text.count(';') + text.count(':')
+            end_p = 1 if text.rstrip()[-1:] in '.!?' else 0
+            return (nw * 1.0) + (nc * 0.05) + (pauses * 0.4) + (end_p * 0.3)
+
+        weights = [_weight(seg) for seg in segments]
+        total_weight = sum(weights)
+
+        for idx, (segment, w) in enumerate(zip(segments, weights)):
+            if idx == len(segments) - 1:
+                # Last segment extends to exact scene end (prevents word cutoff)
+                seg_duration = scene_end - offset
+            else:
+                seg_duration = duration * (w / total_weight)
             start_ts = _seconds_to_ass_timestamp(offset)
             end_ts = _seconds_to_ass_timestamp(offset + seg_duration)
 
