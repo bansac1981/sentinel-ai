@@ -353,6 +353,59 @@ def measure_audio_duration(audio_path: Path) -> float:
     return float(data["format"]["duration"])
 
 
+# ── Abbreviation pronunciation for TTS ──────────────────────────────────────
+
+# Common English words that are all-caps but should NOT be spelled out
+_COMMON_WORDS_UPPER = frozenset({
+    "I", "A", "OK", "US", "AM", "PM", "IT", "IS", "AT", "IN", "ON", "OR",
+    "AN", "AS", "BE", "BY", "DO", "GO", "IF", "NO", "OF", "SO", "TO", "UP",
+    "WE", "HE", "ME",
+})
+
+# Cybersecurity abbreviations we always want spelled out (even if heuristic misses them)
+_FORCE_SPELL_OUT = frozenset({
+    "AI", "CI", "CD", "ML", "LLM", "API", "CVE", "RCE", "XSS", "SQL", "SSH",
+    "DNS", "TLS", "SSL", "MFA", "IAM", "JWT", "GPT", "RAG", "MCP", "SOC",
+    "TTP", "IOC", "APT", "DLP", "WAF", "VPN", "IDS", "IPS", "EDR", "XDR",
+    "SIEM", "SOAR", "RBAC", "OIDC", "SAML", "CSRF", "SSRF", "IDOR", "RDP",
+    "SMB", "LDAP", "MITM", "OWASP", "MITRE", "NIST", "HIPAA", "GDPR",
+    "GCP", "AWS", "CLI", "SDK", "URL", "HTTP", "HTTPS", "HTML", "CSS",
+    "JSON", "YAML", "TOML", "LLMS", "APIS",
+})
+
+
+def _is_abbreviation(word: str) -> bool:
+    """Return True if *word* looks like an abbreviation that TTS should spell out.
+
+    Heuristic: all-uppercase, 2-5 letters, not a common short English word.
+    Plus a curated allow-list for cybersecurity terms.
+    """
+    # Strip trailing punctuation for the check
+    clean = word.rstrip(".,;:!?'\")-]}")
+    if clean.upper() in _FORCE_SPELL_OUT:
+        return True
+    if clean.isupper() and 2 <= len(clean) <= 5 and clean not in _COMMON_WORDS_UPPER:
+        return True
+    return False
+
+
+def _ssml_wrap_word(word: str) -> str:
+    """Wrap a word in SSML ``<say-as>`` if it's an abbreviation.
+
+    Preserves trailing punctuation outside the tag so TTS pauses naturally.
+    E.g. ``"CI,"`` → ``'<say-as interpret-as="characters">CI</say-as>,'``
+    """
+    import re
+    # Separate the word from trailing punctuation
+    match = re.match(r'^(.*?)([.,;:!?\'")\]}\-]*)$', word)
+    if not match:
+        return word
+    core, punct = match.group(1), match.group(2)
+    if _is_abbreviation(core):
+        return f'<say-as interpret-as="characters">{core}</say-as>{punct}'
+    return word
+
+
 def generate_scene_audio(
     scenes: list[dict],
     output_dir: Path,
@@ -391,9 +444,11 @@ def generate_scene_audio(
         words = narration_text.split()
 
         # Build SSML with <mark> tags at each word boundary for precise timing
+        # and <say-as> tags for abbreviations so TTS spells them out
         ssml_parts = ["<speak>"]
         for wi, word in enumerate(words):
-            ssml_parts.append(f'<mark name="w{wi}"/>{word} ')
+            ssml_word = _ssml_wrap_word(word)
+            ssml_parts.append(f'<mark name="w{wi}"/>{ssml_word} ')
         ssml_parts.append("</speak>")
         ssml_text = "".join(ssml_parts)
 
