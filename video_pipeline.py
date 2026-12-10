@@ -40,7 +40,9 @@ except ImportError:  # pragma: no cover — only absent in dev without Anthropic
     _anthropic = None  # type: ignore[assignment]
 
 try:
-    from google.cloud import texttospeech
+    # v1beta1 supports enable_time_pointing for word-level timestamps;
+    # the stable v1 API does not.  Both ship in the same pip package.
+    from google.cloud import texttospeech_v1beta1 as texttospeech
 except ImportError:  # pragma: no cover — only absent in dev without GCP SDK
     texttospeech = None  # type: ignore[assignment]
 
