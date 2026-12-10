@@ -458,24 +458,57 @@ def _split_narration_into_segments(narration: str, max_words: int = 7) -> list[s
     return final if final else [narration.strip()]
 
 
-def generate_srt_captions(scenes: list[dict]) -> str:
-    """Generate an SRT-formatted caption string from a list of scenes.
+def _seconds_to_ass_timestamp(total_seconds: float) -> str:
+    """Convert a float seconds value to ASS timestamp format H:MM:SS.cc."""
+    total_cs = round(total_seconds * 100)
+    cs = total_cs % 100
+    total_s = total_cs // 100
+    secs = total_s % 60
+    total_m = total_s // 60
+    mins = total_m % 60
+    hours = total_m // 60
+    return f"{hours}:{mins:02d}:{secs:02d}.{cs:02d}"
 
-    Each scene's narration is split into short segments (1-2 sentences)
-    distributed evenly across the scene's duration for readable captions.
-    Scenes with empty narration are skipped but their duration still
-    advances the clock.
+
+def generate_srt_captions(scenes: list[dict]) -> str:
+    """Generate an ASS-formatted subtitle file from a list of scenes.
+
+    Despite the function name (kept for backward compatibility), this now
+    generates ASS format with explicit PlayResX=1080, PlayResY=1920 so
+    all coordinates are in actual video pixels.  Captions appear in the
+    lower-middle zone (MarginV=480 from bottom = y ≈ 1440 from top).
+
+    Each scene's narration is split into short segments (max 7 words)
+    with word-count-weighted timing for better sync.
 
     Args:
-        scenes: List of scene dicts.  Each must have:
-                  - ``narration`` (str): spoken text for the caption.
-                  - ``audio_duration_sec`` (float): scene duration in seconds.
+        scenes: List of scene dicts with ``narration`` and ``audio_duration_sec``.
 
     Returns:
-        SRT formatted string ready to be written to a ``.srt`` file.
+        ASS formatted string ready to be written to a ``.ass`` file.
     """
-    lines: list[str] = []
-    seq = 1
+    # ASS header with pixel-accurate coordinates for 1080x1920 vertical video
+    header = (
+        "[Script Info]\n"
+        "ScriptType: v4.00+\n"
+        "PlayResX: 1080\n"
+        "PlayResY: 1920\n"
+        "WrapStyle: 0\n"
+        "\n"
+        "[V4+ Styles]\n"
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, "
+        "OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, "
+        "ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
+        "Alignment, MarginL, MarginR, MarginV, Encoding\n"
+        "Style: Default,Arial,42,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,"
+        "-1,0,0,0,100,100,0,0,1,2,1,"
+        "2,100,100,480,1\n"
+        "\n"
+        "[Events]\n"
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+    )
+
+    events: list[str] = []
     offset = 0.0
 
     for scene in scenes:
@@ -483,31 +516,24 @@ def generate_srt_captions(scenes: list[dict]) -> str:
         duration = scene.get("audio_duration_sec", 0.0)
 
         if not narration:
-            # Advance clock but skip the caption entry
             offset += duration
             continue
 
-        # Split narration into short readable segments
         segments = _split_narration_into_segments(narration)
-
-        # Weight each segment's duration by its word count for better sync
         word_counts = [max(len(seg.split()), 1) for seg in segments]
         total_words = sum(word_counts)
 
         for segment, wc in zip(segments, word_counts):
             seg_duration = duration * (wc / total_words)
-            start_ts = _seconds_to_srt_timestamp(offset)
-            end_ts = _seconds_to_srt_timestamp(offset + seg_duration)
+            start_ts = _seconds_to_ass_timestamp(offset)
+            end_ts = _seconds_to_ass_timestamp(offset + seg_duration)
 
-            lines.append(str(seq))
-            lines.append(f"{start_ts} --> {end_ts}")
-            lines.append(segment)
-            lines.append("")  # blank line between entries
-
-            seq += 1
+            events.append(
+                f"Dialogue: 0,{start_ts},{end_ts},Default,,0,0,0,,{segment}"
+            )
             offset += seg_duration
 
-    return "\n".join(lines)
+    return header + "\n".join(events) + "\n"
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -815,13 +841,9 @@ def build_ffmpeg_command(
     # Escape the colon in Windows drive letters (e.g. "C:/..." → "C\:/...")
     if len(srt_escaped) >= 2 and srt_escaped[1] == ":":
         srt_escaped = srt_escaped[0] + "\\:" + srt_escaped[2:]
-    sub_filter = (
-        f"{last_out}subtitles={srt_escaped}:"
-        f"force_style='FontSize=12,FontName=Arial,"
-        f"PrimaryColour=&H00FFFFFF,BackColour=&H80000000,"
-        f"OutlineColour=&H00000000,Outline=1,Shadow=1,"
-        f"Alignment=2,MarginV=220,MarginL=100,MarginR=100'[vout]"
-    )
+    # Subtitle styling is embedded in the ASS file (PlayResX/Y match video resolution)
+    # so no force_style is needed — coordinates are in actual pixels.
+    sub_filter = f"{last_out}ass={srt_escaped}[vout]"
     filters.append(sub_filter)
 
     filter_complex = ";".join(filters)
@@ -963,7 +985,7 @@ def process_article(
         # ── 4. Write SRT captions ─────────────────────────────────────────────
         print("[video_pipeline] Writing captions …", file=sys.stderr)
         srt_content = generate_srt_captions(scenes)
-        srt_path = work_dir / "captions.srt"
+        srt_path = work_dir / "captions.ass"
         srt_path.write_text(srt_content, encoding="utf-8")
 
         # ── 5. Render scene card PNGs ─────────────────────────────────────────

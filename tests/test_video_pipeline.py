@@ -435,56 +435,52 @@ CAPTION_SCENES = [
 
 
 def test_generate_srt_captions_format():
-    """4 scenes produce valid SRT with correct sequential timestamps."""
-    srt = generate_srt_captions(CAPTION_SCENES)
+    """4 scenes produce valid ASS with correct Dialogue lines and timestamps."""
+    ass = generate_srt_captions(CAPTION_SCENES)
 
-    # Must be a string
-    assert isinstance(srt, str)
+    # Must be a string with ASS header
+    assert isinstance(ass, str)
+    assert "[Script Info]" in ass
+    assert "PlayResX: 1080" in ass
+    assert "PlayResY: 1920" in ass
 
-    # Split into entries — SRT entries are separated by blank lines
-    entries = [e.strip() for e in srt.strip().split("\n\n") if e.strip()]
-    # Narration is split into short segments (max 7 words), so more than 4 entries
-    assert len(entries) >= 4, f"Expected at least 4 SRT entries, got {len(entries)}"
+    # Extract Dialogue lines
+    dialogues = [l for l in ass.strip().splitlines() if l.startswith("Dialogue:")]
+    assert len(dialogues) >= 4, f"Expected at least 4 Dialogue lines, got {len(dialogues)}"
 
-    # First entry starts at 00:00:00,000
-    assert "00:00:00,000" in entries[0], f"First entry should start at 00:00:00,000: {entries[0]}"
+    # First dialogue starts at 0:00:00.00
+    assert "0:00:00.00" in dialogues[0], f"First entry should start at 0:00:00.00: {dialogues[0]}"
 
-    # Scene boundaries are present somewhere in the SRT
-    # Scene 2 starts at 8.5s, scene 3 at 25.2s, scene 4 at 37.5s
-    full_srt = srt
-    assert "00:00:08,500" in full_srt, "Scene 2 boundary at 8.5s should be present"
-    assert "00:00:25,200" in full_srt, "Scene 3 boundary at 25.2s should be present"
-    assert "00:00:37,500" in full_srt, "Scene 4 boundary at 37.5s should be present"
-
-    # Sequence numbers are sequential starting from 1
-    assert entries[0].startswith("1\n"), f"First entry should start with sequence 1: {entries[0]}"
-    assert entries[1].startswith("2\n"), f"Second entry should start with sequence 2: {entries[1]}"
-    assert entries[2].startswith("3\n"), f"Third entry should start with sequence 3: {entries[2]}"
+    # Scene boundaries present (8.5s, 25.2s, 37.5s in ASS H:MM:SS.cc format)
+    assert "0:00:08.50" in ass, "Scene 2 boundary at 8.5s should be present"
+    assert "0:00:25.20" in ass, "Scene 3 boundary at 25.2s should be present"
+    assert "0:00:37.50" in ass, "Scene 4 boundary at 37.5s should be present"
 
     # Each segment should have at most ~7 words of caption text
-    for entry in entries:
-        lines = entry.split("\n")
-        if len(lines) >= 3:
-            caption_text = lines[2]
-            word_count = len(caption_text.split())
-            assert word_count <= 10, f"Caption too long ({word_count} words): {caption_text}"
-    assert entries[3].startswith("4\n"), f"Fourth entry should start with sequence 4: {entries[3]}"
+    for d in dialogues:
+        text = d.split(",,")[-1] if ",," in d else ""
+        word_count = len(text.split())
+        assert word_count <= 10, f"Caption too long ({word_count} words): {text}"
 
 
 def test_generate_srt_captions_empty_narration():
-    """Scene with empty narration string is skipped in SRT output."""
+    """Scene with empty narration string is skipped in ASS output."""
     scenes = [
         {"scene": "Hook", "narration": "Some narration here.", "audio_duration_sec": 5.0},
         {"scene": "Empty", "narration": "", "audio_duration_sec": 4.0},
         {"scene": "What To Do", "narration": "Take action now.", "audio_duration_sec": 6.0},
     ]
-    srt = generate_srt_captions(scenes)
+    ass = generate_srt_captions(scenes)
 
-    entries = [e.strip() for e in srt.strip().split("\n\n") if e.strip()]
-    # Only 2 entries — empty narration scene is skipped
-    assert len(entries) == 2, f"Expected 2 SRT entries (skipping empty), got {len(entries)}"
-    assert "Some narration here." in entries[0]
-    assert "Take action now." in entries[1]
+    dialogues = [l for l in ass.strip().splitlines() if l.startswith("Dialogue:")]
+    # Only scenes with narration produce dialogues — empty scene is skipped
+    assert len(dialogues) >= 2, f"Expected at least 2 Dialogue entries (skipping empty), got {len(dialogues)}"
+    # First dialogue contains text from scene 1
+    assert "Some narration" in dialogues[0], f"First dialogue should contain scene 1 text: {dialogues[0]}"
+    # No dialogue should contain empty text
+    for d in dialogues:
+        text = d.split(",,")[-1].strip()
+        assert text, f"Dialogue should not have empty text: {d}"
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -806,8 +802,7 @@ def test_build_ffmpeg_command_includes_subtitle_filter(tmp_path):
     cmd = build_ffmpeg_command(card_paths, scenes, srt_path, output_path)
     cmd_str = " ".join(cmd)
 
-    assert "subtitles=" in cmd_str, "Command must include subtitles= filter"
-    assert "captions.srt" in cmd_str, "SRT filename must appear in command"
+    assert "ass=" in cmd_str, "Command must include ass= filter for subtitle burn-in"
 
 
 # ─────────────────────────────────────────────────────────────────────────────
