@@ -505,8 +505,20 @@ def test_generate_scene_audio(tmp_path):
     ]
 
     fake_audio_bytes = b"fake-mp3-data"
+
+    # Build a mock TTS response with timepoints for SSML marks
+    def _make_timepoint(mark_name, time_seconds):
+        tp = MagicMock()
+        tp.mark_name = mark_name
+        tp.time_seconds = time_seconds
+        return tp
+
     mock_tts_response = MagicMock()
     mock_tts_response.audio_content = fake_audio_bytes
+    # Simulate word-level timepoints for scene 1 (8 words) and scene 2 (3 words)
+    mock_tts_response.timepoints = [
+        _make_timepoint(f"w{i}", i * 0.8) for i in range(8)
+    ]
     mock_tts_client = MagicMock()
     mock_tts_client.synthesize_speech.return_value = mock_tts_response
 
@@ -519,10 +531,12 @@ def test_generate_scene_audio(tmp_path):
         patch("subprocess.run", return_value=mock_proc_result),
     ):
         mock_tts_module.TextToSpeechClient.return_value = mock_tts_client
-        mock_tts_module.SynthesisInput = MagicMock(side_effect=lambda text: MagicMock())
+        mock_tts_module.SynthesisInput = MagicMock(side_effect=lambda **kw: MagicMock())
         mock_tts_module.VoiceSelectionParams = MagicMock(side_effect=lambda **kw: MagicMock())
         mock_tts_module.AudioConfig = MagicMock(side_effect=lambda **kw: MagicMock())
         mock_tts_module.AudioEncoding.MP3 = "MP3"
+        mock_tts_module.SynthesizeSpeechRequest = MagicMock(side_effect=lambda **kw: MagicMock())
+        mock_tts_module.SynthesizeSpeechRequest.TimepointType.SSML_MARK = "SSML_MARK"
 
         result = generate_scene_audio(
             scenes, tmp_path, voice="en-US-Neural2-D", speaking_rate=1.0
@@ -531,13 +545,13 @@ def test_generate_scene_audio(tmp_path):
     # Returns the same number of scenes
     assert len(result) == 2
 
-    # Each scene has audio_path and audio_duration_sec
+    # Each scene has audio_path, audio_duration_sec, and word_timestamps
     for i, scene in enumerate(result):
         assert "audio_path" in scene, f"Scene {i} missing audio_path"
         assert "audio_duration_sec" in scene, f"Scene {i} missing audio_duration_sec"
+        assert "word_timestamps" in scene, f"Scene {i} missing word_timestamps"
         assert isinstance(scene["audio_path"], Path)
         assert scene["audio_duration_sec"] == pytest.approx(7.0)
-        # audio file was written
         assert scene["audio_path"].exists()
         assert scene["audio_path"].read_bytes() == fake_audio_bytes
 

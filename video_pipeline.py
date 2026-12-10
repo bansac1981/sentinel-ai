@@ -386,7 +386,16 @@ def generate_scene_audio(
 
     for i, scene in enumerate(scenes):
         narration_text = scene.get("narration", "")
-        synthesis_input = texttospeech.SynthesisInput(text=narration_text)
+        words = narration_text.split()
+
+        # Build SSML with <mark> tags at each word boundary for precise timing
+        ssml_parts = ["<speak>"]
+        for wi, word in enumerate(words):
+            ssml_parts.append(f'<mark name="w{wi}"/>{word} ')
+        ssml_parts.append("</speak>")
+        ssml_text = "".join(ssml_parts)
+
+        synthesis_input = texttospeech.SynthesisInput(ssml=ssml_text)
         voice_params = texttospeech.VoiceSelectionParams(
             language_code="en-US",
             name=voice,
@@ -395,11 +404,17 @@ def generate_scene_audio(
             audio_encoding=texttospeech.AudioEncoding.MP3,
             speaking_rate=speaking_rate,
         )
-        response = tts_client.synthesize_speech(
+
+        # Request with SSML_MARK time pointing for word-level timestamps
+        request = texttospeech.SynthesizeSpeechRequest(
             input=synthesis_input,
             voice=voice_params,
             audio_config=audio_config,
+            enable_time_pointing=[
+                texttospeech.SynthesizeSpeechRequest.TimepointType.SSML_MARK
+            ],
         )
+        response = tts_client.synthesize_speech(request=request)
 
         audio_path = output_dir / f"scene_{i}.mp3"
         audio_path.write_bytes(response.audio_content)
@@ -407,6 +422,12 @@ def generate_scene_audio(
         raw_duration = measure_audio_duration(audio_path)
         scene["audio_path"] = audio_path
         scene["audio_duration_sec"] = clamp_scene_duration(raw_duration)
+
+        # Store word-level timestamps: [(word_index, time_seconds), ...]
+        scene["word_timestamps"] = [
+            (int(tp.mark_name.lstrip("w")), tp.time_seconds)
+            for tp in response.timepoints
+        ]
 
     return scenes
 
@@ -497,7 +518,8 @@ def generate_srt_captions(scenes: list[dict]) -> str:
     )
 
     events: list[str] = []
-    offset = 0.0
+    offset = 0.0  # cumulative offset across scenes (seconds)
+    GROUP_SIZE = 8  # words per caption segment
 
     for scene in scenes:
         narration = scene.get("narration", "").strip()
@@ -507,33 +529,56 @@ def generate_srt_captions(scenes: list[dict]) -> str:
             offset += duration
             continue
 
-        segments = _split_narration_into_segments(narration)
+        words = narration.split()
         scene_end = offset + duration
+        word_ts = scene.get("word_timestamps", [])
 
-        # Hybrid timing weight: base per-word + char length + punctuation pauses
-        def _weight(text: str) -> float:
-            nw = len(text.split())
-            nc = len(text)
-            pauses = text.count(',') + text.count(';') + text.count(':')
-            end_p = 1 if text.rstrip()[-1:] in '.!?' else 0
-            return (nw * 1.0) + (nc * 0.05) + (pauses * 0.4) + (end_p * 0.3)
+        # Build list of (segment_text, start_sec, end_sec) tuples
+        timed_segments: list[tuple[str, float, float]] = []
 
-        weights = [_weight(seg) for seg in segments]
-        total_weight = sum(weights)
+        if word_ts and len(word_ts) >= len(words):
+            # ── Real timestamps from TTS SSML marks ─────────────────────
+            ts_map = {idx: t for idx, t in word_ts}
 
-        for idx, (segment, w) in enumerate(zip(segments, weights)):
-            if idx == len(segments) - 1:
-                # Last segment extends to exact scene end (prevents word cutoff)
-                seg_duration = scene_end - offset
-            else:
-                seg_duration = duration * (w / total_weight)
-            start_ts = _seconds_to_ass_timestamp(offset)
-            end_ts = _seconds_to_ass_timestamp(offset + seg_duration)
+            for g_start in range(0, len(words), GROUP_SIZE):
+                g_end = min(g_start + GROUP_SIZE, len(words))
+                seg_text = " ".join(words[g_start:g_end])
+                start_sec = offset + ts_map.get(g_start, 0.0)
+                end_sec = (offset + ts_map[g_end]) if g_end < len(words) and g_end in ts_map \
+                    else scene_end
+                timed_segments.append((seg_text, start_sec, end_sec))
+        else:
+            # ── Fallback: estimated timing ──────────────────────────────
+            segments = _split_narration_into_segments(narration)
 
+            def _weight(text: str) -> float:
+                nw = len(text.split())
+                nc = len(text)
+                pauses = text.count(',') + text.count(';') + text.count(':')
+                end_p = 1 if text.rstrip()[-1:] in '.!?' else 0
+                return (nw * 1.0) + (nc * 0.05) + (pauses * 0.4) + (end_p * 0.3)
+
+            weights = [_weight(seg) for seg in segments]
+            total_weight = sum(weights)
+            seg_offset = offset
+
+            for idx, (seg, w) in enumerate(zip(segments, weights)):
+                if idx == len(segments) - 1:
+                    seg_dur = scene_end - seg_offset
+                else:
+                    seg_dur = duration * (w / total_weight)
+                timed_segments.append((seg, seg_offset, seg_offset + seg_dur))
+                seg_offset += seg_dur
+
+        # ── Emit ASS Dialogue events ────────────────────────────────────
+        for seg_text, start_sec, end_sec in timed_segments:
+            start_ts = _seconds_to_ass_timestamp(start_sec)
+            end_ts = _seconds_to_ass_timestamp(end_sec)
             events.append(
-                f"Dialogue: 0,{start_ts},{end_ts},Default,,0,0,0,,{segment}"
+                f"Dialogue: 0,{start_ts},{end_ts},Default,,0,0,0,,{seg_text}"
             )
-            offset += seg_duration
+
+        offset = scene_end
 
     return header + "\n".join(events) + "\n"
 
