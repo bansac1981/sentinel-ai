@@ -998,12 +998,12 @@ def build_ffmpeg_command(
 
     # 3. Optional background video compositing
     if bg_input_idx is not None:
-        # Scale bg to match video dimensions and set to 15% opacity
+        # Scale bg to match video dimensions and set to 25% opacity
         # Then overlay it ON TOP of the cards so the animation shows
         # through subtly over the dark card backgrounds
         filters.append(
             f"[{bg_input_idx}:v]scale=1080:1920,fps=30,setsar=1,"
-            f"format=rgba,colorchannelmixer=aa=0.15[bg_alpha]"
+            f"format=rgba,colorchannelmixer=aa=0.25[bg_alpha]"
         )
         filters.append(
             f"{cards_out}[bg_alpha]overlay=0:0:format=auto[blended]"
@@ -1177,10 +1177,14 @@ def process_article(
             cat_slug = categories[0].lower().replace(" ", "-")
             candidate = TEMPLATES_DIR / f"bg_{cat_slug}.mp4"
             if candidate.exists():
+                bg_size = candidate.stat().st_size
                 bg_video_path = candidate
-                print(f"[video_pipeline]   Background: {candidate.name}", file=sys.stderr)
+                print(f"[video_pipeline]   Background: {candidate.name} ({bg_size/1024:.0f} KB)", file=sys.stderr)
             else:
-                print(f"[video_pipeline]   No background for category '{cat_slug}'", file=sys.stderr)
+                print(f"[video_pipeline]   No background MP4 at: {candidate}", file=sys.stderr)
+                # List what's actually in the templates dir for debugging
+                bg_files = list(TEMPLATES_DIR.glob("bg_*"))
+                print(f"[video_pipeline]   Available bg files: {[f.name for f in bg_files]}", file=sys.stderr)
 
         # ── 7. Assemble MP4 ───────────────────────────────────────────────────
         print("[video_pipeline] Assembling video …", file=sys.stderr)
