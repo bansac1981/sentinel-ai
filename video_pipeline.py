@@ -820,7 +820,7 @@ def build_ffmpeg_command(
         f"force_style='FontSize=12,FontName=Arial,"
         f"PrimaryColour=&H00FFFFFF,BackColour=&H80000000,"
         f"OutlineColour=&H00000000,Outline=1,Shadow=1,"
-        f"Alignment=2,MarginV=380,MarginL=80,MarginR=80'[vout]"
+        f"Alignment=2,MarginV=220,MarginL=100,MarginR=100'[vout]"
     )
     filters.append(sub_filter)
 
