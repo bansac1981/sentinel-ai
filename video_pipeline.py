@@ -447,10 +447,13 @@ def _seconds_to_srt_timestamp(total_seconds: float) -> str:
 
 
 def _split_narration_into_segments(narration: str, max_words: int = 8) -> list[str]:
-    """Split narration into readable caption segments (max 8 words each).
+    """Split narration into readable caption segments (max ~8 words each).
 
-    Splits on sentence boundaries first, then breaks long sentences into
-    chunks of *max_words*.  Each segment maps to one on-screen caption.
+    Rules:
+      1. Each sentence always starts a new caption segment.
+      2. Long sentences are split into *max_words* chunks within the sentence.
+      3. If the last chunk of a sentence is only 1 word (orphan), it is
+         absorbed into the previous chunk to avoid a lonely flash on screen.
     """
     import re
     sentences = re.split(r'(?<=[.!?])\s+', narration.strip())
@@ -462,10 +465,16 @@ def _split_narration_into_segments(narration: str, max_words: int = 8) -> list[s
         if len(words) <= max_words:
             segments.append(sentence.strip())
         else:
+            chunks: list[str] = []
             for i in range(0, len(words), max_words):
                 chunk = " ".join(words[i:i + max_words])
                 if chunk:
-                    segments.append(chunk)
+                    chunks.append(chunk)
+            # Absorb orphan: merge 1-word last chunk into previous
+            if len(chunks) > 1 and len(chunks[-1].split()) == 1:
+                chunks[-2] = chunks[-2] + " " + chunks[-1]
+                chunks.pop()
+            segments.extend(chunks)
     return segments if segments else [narration.strip()]
 
 
@@ -540,15 +549,44 @@ def generate_srt_captions(scenes: list[dict]) -> str:
 
         if word_ts and len(word_ts) >= len(words):
             # ── Real timestamps from TTS SSML marks ─────────────────────
+            # Group words within sentence boundaries (never cross sentences),
+            # absorb single-word orphans, and use real TTS timestamps.
+            import re as _re
             ts_map = {idx: t for idx, t in word_ts}
+            sentences = _re.split(r'(?<=[.!?])\s+', narration.strip())
+            word_idx = 0  # tracks global word position across sentences
 
-            for g_start in range(0, len(words), GROUP_SIZE):
-                g_end = min(g_start + GROUP_SIZE, len(words))
-                seg_text = " ".join(words[g_start:g_end])
-                start_sec = offset + ts_map.get(g_start, 0.0)
-                end_sec = (offset + ts_map[g_end]) if g_end < len(words) and g_end in ts_map \
-                    else scene_end
-                timed_segments.append((seg_text, start_sec, end_sec))
+            for sentence in sentences:
+                sent_words = sentence.split()
+                if not sent_words:
+                    continue
+                sent_len = len(sent_words)
+
+                # Build groups within this sentence
+                groups: list[tuple[int, int]] = []  # (local_start, local_end)
+                for i in range(0, sent_len, GROUP_SIZE):
+                    g_end = min(i + GROUP_SIZE, sent_len)
+                    groups.append((i, g_end))
+
+                # Absorb orphan: if last group is 1 word, merge into previous
+                if len(groups) > 1 and (groups[-1][1] - groups[-1][0]) == 1:
+                    prev_start = groups[-2][0]
+                    groups = groups[:-2] + [(prev_start, groups[-1][1])]
+
+                # Emit segments with real timestamps
+                for g_start_local, g_end_local in groups:
+                    g_start_global = word_idx + g_start_local
+                    g_end_global = word_idx + g_end_local
+                    seg_text = " ".join(words[g_start_global:g_end_global])
+
+                    start_sec = offset + ts_map.get(g_start_global, 0.0)
+                    if g_end_global < len(words) and g_end_global in ts_map:
+                        end_sec = offset + ts_map[g_end_global]
+                    else:
+                        end_sec = scene_end
+                    timed_segments.append((seg_text, start_sec, end_sec))
+
+                word_idx += sent_len
         else:
             # ── Fallback: estimated timing ──────────────────────────────
             segments = _split_narration_into_segments(narration)
