@@ -1003,7 +1003,7 @@ def build_ffmpeg_command(
         # through subtly over the dark card backgrounds
         filters.append(
             f"[{bg_input_idx}:v]scale=1080:1920,fps=30,setsar=1,"
-            f"format=rgba,colorchannelmixer=aa=0.50[bg_alpha]"
+            f"format=rgba,colorchannelmixer=aa=0.80[bg_alpha]"
         )
         filters.append(
             f"{cards_out}[bg_alpha]overlay=0:0:format=auto[blended]"
