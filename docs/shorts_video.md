@@ -523,13 +523,130 @@ The following decisions are deferred to implementation:
 - [ ] LinkedIn square (1:1) variant output
 - [ ] Batch processing (multiple slugs in one run)
 
-### Phase 3 — Scale (After channel established)
+### Phase 3 — Publish Automation (Next)
+
+Automate publishing to LinkedIn and YouTube while keeping user approval as a gate.
+
+#### Architecture
+
+```
+GitHub Action                              GitHub Action
+"Generate Video Short"                     "Publish Video Short"
+(existing — manual dispatch)               (new — manual dispatch)
+        │                                          │
+        ▼                                          ▼
+   Generate MP4 + metadata              ┌─── platforms? ───┐
+        │                               │                  │
+        ▼                               ▼                  ▼
+   Artifact: video-shorts-{N}      LinkedIn             YouTube
+        │                          (Make.com             (YouTube
+        ▼                           webhook)              Data API)
+   USER REVIEWS VIDEO                   │                  │
+   Downloads MP4, watches               ▼                  ▼
+        │                          LinkedIn Post      YouTube Short
+        ▼                          (auto-published)   (auto-uploaded)
+   IF APPROVED → triggers
+   "Publish Video Short"
+   with run_number={N}
+```
+
+#### "Publish Video Short" Workflow
+
+New file: `.github/workflows/video-publish.yml`
+
+```yaml
+name: Publish Video Short
+on:
+  workflow_dispatch:
+    inputs:
+      run_number:
+        description: 'Run number from Generate workflow (e.g., 42)'
+        required: true
+        type: string
+      platforms:
+        description: 'Where to publish'
+        required: true
+        type: choice
+        options:
+          - linkedin
+          - youtube
+          - both
+```
+
+**Steps:**
+1. Download the artifact from the generate workflow using `run_number`
+2. Read `_metadata.json` for titles, descriptions, tags, LinkedIn post text
+3. If `linkedin`: POST MP4 + metadata to Make.com webhook → auto-publishes to LinkedIn
+4. If `youtube`: Upload MP4 via YouTube Data API v3 with metadata
+5. If `both`: Do both sequentially
+
+#### LinkedIn via Make.com
+
+**Make.com scenario:**
+1. **Trigger:** Custom Webhook (receives video file + metadata JSON)
+2. **Action 1:** Parse JSON → extract `linkedin_post` text
+3. **Action 2:** LinkedIn → Upload Video
+4. **Action 3:** LinkedIn → Create User Post (text from metadata, attached video)
+
+**GitHub secret:** `MAKE_LINKEDIN_WEBHOOK_URL` — the Make.com webhook URL
+
+**GitHub Action step:**
+```bash
+curl -X POST "$MAKE_LINKEDIN_WEBHOOK_URL" \
+  --form-string "metadata=$(cat ${slug}_metadata.json)" \
+  --form "video=@${slug}.mp4"
+```
+
+#### YouTube via Data API v3
+
+**One-time setup required:**
+1. Enable YouTube Data API v3 in GCP project `fiery-tribute-493613-r1`
+2. Create OAuth2 Desktop credentials → `client_id` + `client_secret`
+3. Run local auth flow once → generates `refresh_token`
+4. Store as GitHub secrets: `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`, `YOUTUBE_REFRESH_TOKEN`
+
+**Upload via Python:**
+```python
+from googleapiclient.discovery import build
+from google.oauth2.credentials import Credentials
+
+creds = Credentials(token=None, refresh_token=REFRESH_TOKEN,
+                    client_id=CLIENT_ID, client_secret=CLIENT_SECRET,
+                    token_uri="https://oauth2.googleapis.com/token")
+youtube = build("youtube", "v3", credentials=creds)
+youtube.videos().insert(
+    part="snippet,status",
+    body={"snippet": {"title": title, "description": desc, "tags": tags},
+          "status": {"privacyStatus": "public", "selfDeclaredMadeForKids": False}},
+    media_body=MediaFileUpload(video_path, mimetype="video/mp4"),
+).execute()
+```
+
+#### Open Decisions (to resolve before implementation)
+
+1. **LinkedIn: post as yourself or as a company page?** — determines Make.com module
+2. **LinkedIn: immediate or scheduled?** — Make.com can post immediately or delay
+3. **Make.com file size limit** — videos are ~2-5MB, should be within limit (10MB on free plan)
+4. **YouTube channel** — needs to be created first (one-time, manual)
+
+#### Daily Workflow After Publish Automation
+
+| Time | Action | Effort |
+|------|--------|--------|
+| Morning | Pick 1-2 articles, trigger "Generate Video Short" | 1 min |
+| ~3 min later | Download artifact, watch on phone | 2 min |
+| If approved | Trigger "Publish Video Short" with run number | 30 sec |
+| Auto | Video publishes to LinkedIn + YouTube | 0 min |
+| **Total** | | **~4 min/day** |
+
+### Phase 4 — Scale (After channel established)
 - [ ] Analytics feedback loop (which videos drive most traffic)
-- [ ] A/B template variants
+- [ ] A/B template variants for different categories
 - [ ] ElevenLabs voice upgrade (if warranted)
-- [ ] YouTube API auto-upload (with approval gate)
+- [ ] Category background patterns for all 10 categories
 - [ ] Deep Signal weekly video digest (compilation format)
+- [ ] Background ambient audio track (royalty-free)
 
 ---
 
-*This document is ready for review. No implementation will begin until approved.*
+*Phase 1 (generation) is deployed and operational. Phase 2 (polish) is in progress. Phase 3 (publish automation) is planned — awaiting implementation approval.*
