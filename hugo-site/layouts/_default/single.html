@@ -128,6 +128,37 @@
   {{/* ── SUBSCRIBE CTA ── */}}
   {{ partial "article-subscribe.html" . }}
 
+  {{/* ── RELATED ARTICLES ── */}}
+  {{ $related := .Site.RegularPages.Related . | first 5 }}
+  {{ with $related }}
+  <section class="related-articles">
+    <div class="related-articles__header">
+      <span class="related-articles__icon">◉</span>
+      <span class="related-articles__title">RELATED THREATS</span>
+    </div>
+    <div class="related-articles__grid">
+      {{ range . }}
+      <a href="{{ .RelPermalink }}" class="related-card">
+        {{ if .Params.thumbnail }}
+        <img src="{{ .Params.thumbnail }}" alt="{{ .Title }}" class="related-card__img" loading="lazy">
+        {{ else }}
+        <div class="related-card__img related-card__img--placeholder">
+          <svg viewBox="0 0 60 60" class="related-card__svg"><rect width="60" height="60" fill="#12121a"/><circle cx="30" cy="30" r="12" stroke="#ff3b3b" stroke-width="1" fill="none" opacity="0.4"/><line x1="30" y1="18" x2="30" y2="42" stroke="#ff3b3b" stroke-width="0.5" opacity="0.3"/><line x1="18" y1="30" x2="42" y2="30" stroke="#ff3b3b" stroke-width="0.5" opacity="0.3"/></svg>
+        </div>
+        {{ end }}
+        <div class="related-card__body">
+          {{ with .Params.threat_level }}
+          <span class="related-card__threat related-card__threat--{{ . | lower }}">{{ . }}</span>
+          {{ end }}
+          <h3 class="related-card__title">{{ .Title | truncate 80 }}</h3>
+          <time class="related-card__date" datetime="{{ .Date.Format "2006-01-02" }}">{{ .Date.Format "Jan 02, 2006" }}</time>
+        </div>
+      </a>
+      {{ end }}
+    </div>
+  </section>
+  {{ end }}
+
   {{/* ── ARTICLE FOOTER ── */}}
   <footer class="article-footer">
     {{ if .Params.tags }}

@@ -34,6 +34,39 @@ copyright = "© 2026 Grid the Grey. All rights reserved."
   framework = "frameworks"
   threat_actor = "threat_actors"
 
+# ── Related Content ─────────────────────────────────────────────────────────
+# Weights control how strongly each index influences "related" matching.
+# Higher weight = stronger match signal. Categories and frameworks matter
+# most for cybersecurity content relevance.
+[related]
+  includeNewer = true
+  threshold = 50
+  toLower = true
+
+  [[related.indices]]
+    name = "categories"
+    weight = 100
+    toLower = true
+
+  [[related.indices]]
+    name = "tags"
+    weight = 60
+    toLower = true
+
+  [[related.indices]]
+    name = "frameworks"
+    weight = 80
+    toLower = true
+
+  [[related.indices]]
+    name = "threat_actors"
+    weight = 40
+    toLower = true
+
+  [[related.indices]]
+    name = "date"
+    weight = 20
+
 [markup]
   [markup.highlight]
     style = "monokai"
