@@ -1192,15 +1192,18 @@ def build_digest_system_prompt(num_articles: int) -> str:
     story_instructions = []
     for i in range(1, num_articles + 1):
         story_instructions.append(
-            f"Scene {i + 1} — STORY_{i} (≈8 seconds narration):\n"
-            f"  Cover article #{i}. One to two sentences: what happened and why it matters.\n"
+            f"Scene {i + 1} — STORY_{i} (≈max 10 seconds narration):\n"
+            f"  Cover article #{i}. One to two sentences describing ONLY the issue —\n"
+            f"  what happened, who's affected, and what went wrong.\n"
+            f"  Do NOT include mitigations, recommendations, or 'what to do' advice.\n"
+            f"  Viewers can read the full article for that.\n"
             f"  Use casual connectors to transition from the previous story.\n"
-            f"  on_screen_text: 2-3 bullet-point lines with the key facts.\n"
+            f"  on_screen_text: 2-3 bullet-point lines with the key facts of the issue.\n"
             f"  IMPORTANT: Include a 'slug' field matching this article's slug exactly."
         )
 
     total_scenes = num_articles + 2  # hook + N stories + cta
-    max_words = 25 + (num_articles * 20)  # ~25 for hook/cta + ~20 per story
+    max_words = 25 + (num_articles * 25)  # ~25 for hook/cta + ~25 per story (max 10s)
 
     return (
         "You are a cybersecurity video scriptwriter for Grid the Grey, a channel "
@@ -1238,8 +1241,11 @@ def build_digest_system_prompt(num_articles: int) -> str:
         "Rules:\n"
         f"- Exactly {total_scenes} scenes in the order above.\n"
         f"- Total narration across ALL scenes: under {max_words} words.\n"
+        "- Each story scene: MAX 10 seconds of narration (~25 words). Keep it tight.\n"
+        "- Story scenes describe the ISSUE ONLY — what happened, who's affected.\n"
+        "  NO mitigations, NO recommendations, NO 'what to do'. That's in the article.\n"
         "- on_screen_text: punchy and scannable. Max 3 lines per scene.\n"
-        "  For story scenes, use bullet points with key facts.\n"
+        "  For story scenes, use bullet points with key facts of the issue.\n"
         "- youtube_title: format as 'AI Security Daily — {Mon DD}: {hook phrase}'.\n"
         "- Include https://gridthegrey.com in both youtube_description and linkedin_post.\n"
         "- Narration tone: casual and conversational, like a sharp colleague briefing you,\n"
