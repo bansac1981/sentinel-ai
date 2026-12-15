@@ -682,10 +682,18 @@ def generate_srt_captions(scenes: list[dict]) -> str:
 
         # ── Emit ASS Dialogue events ────────────────────────────────────
         for seg_text, start_sec, end_sec in timed_segments:
+            # Clean up caption text for display
+            display_text = seg_text
+            # Show URL form instead of spoken form in captions
+            display_text = re.sub(
+                r'[Gg]rid\s+the\s+[Gg]rey\s+dot\s+com',
+                'gridthegrey.com',
+                display_text,
+            )
             start_ts = _seconds_to_ass_timestamp(start_sec)
             end_ts = _seconds_to_ass_timestamp(end_sec)
             events.append(
-                f"Dialogue: 0,{start_ts},{end_ts},Default,,0,0,0,,{seg_text}"
+                f"Dialogue: 0,{start_ts},{end_ts},Default,,0,0,0,,{display_text}"
             )
 
         offset = scene_end
@@ -1018,7 +1026,7 @@ def build_ffmpeg_command(
         # through subtly over the dark card backgrounds
         filters.append(
             f"[{bg_input_idx}:v]scale=1080:1920,fps=30,setsar=1,"
-            f"format=rgba,colorchannelmixer=aa=0.80[bg_alpha]"
+            f"format=rgba,colorchannelmixer=aa=0.15[bg_alpha]"
         )
         filters.append(
             f"{cards_out}[bg_alpha]overlay=0:0:format=auto[blended]"
