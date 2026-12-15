@@ -1,0 +1,91 @@
+{% extends "base.html" %}
+
+{% block content %}
+{# ── Digest Hook Card — Scene 1 ──────────────────────────────────────────
+   Shows: "DAILY BRIEFING" banner, date, story count badge, top headline.
+   Context keys consumed: digest_date, story_count, on_screen_text.
+   ──────────────────────────────────────────────────────────────────────── #}
+
+<style>
+  /* Override base.html's max-height — digest hook has more content */
+  .card-content {
+    max-height: 1200px;
+  }
+
+  .digest-hook-bar {
+    width: calc(100% + 120px);
+    margin-left: -60px;
+    padding: 20px 60px;
+    font-size: 26px;
+    font-weight: 800;
+    letter-spacing: 0.18em;
+    text-transform: uppercase;
+    color: var(--bg-dark);
+    text-align: center;
+    background: var(--accent-red);
+    margin-bottom: 48px;
+  }
+
+  .digest-hook-date {
+    font-size: 56px;
+    font-weight: 800;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--text-secondary);
+    margin-bottom: 24px;
+  }
+
+  .digest-hook-count {
+    display: inline-block;
+    padding: 12px 32px;
+    border: 2px solid var(--accent-red);
+    border-radius: 100px;
+    font-size: 28px;
+    font-weight: 700;
+    color: var(--accent-red);
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    margin-bottom: 56px;
+  }
+
+  .digest-hook-headline {
+    font-size: 72px;
+    font-weight: 900;
+    line-height: 1.1;
+    color: var(--text-primary);
+    flex: 1;
+  }
+
+  .digest-hook-headline .line {
+    display: block;
+    margin-bottom: 12px;
+  }
+</style>
+
+{# Daily Briefing banner — full-bleed accent red ─────────────────────── #}
+<div class="digest-hook-bar">⚡ Daily Briefing</div>
+
+{# Date ────────────────────────────────────────────────────────────────── #}
+<div class="digest-hook-date">{{ digest_date | default('') }}</div>
+
+{# Story count pill ────────────────────────────────────────────────────── #}
+<div class="digest-hook-count">{{ story_count | default(0) }} Stories</div>
+
+{# Main headline from on_screen_text ───────────────────────────────────── #}
+<h1 class="digest-hook-headline">
+  {% set lines = (on_screen_text | default('')).split('\n') %}
+  {% for line in lines %}
+    {% set stripped = line.strip() %}
+    {% if stripped %}
+      <span class="line">{{ stripped }}</span>
+    {% endif %}
+  {% endfor %}
+</h1>
+
+{% endblock %}
+
+{% block bottom %}
+<div style="display: flex; align-items: center; gap: 20px;">
+  <span style="font-size: 24px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.1em; color: var(--text-secondary);">AI Security Intelligence</span>
+</div>
+{% endblock %}

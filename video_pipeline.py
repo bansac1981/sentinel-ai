@@ -881,6 +881,510 @@ def assemble_video(
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# Daily Digest Pipeline
+# ─────────────────────────────────────────────────────────────────────────────
+
+#: Maps lower-cased digest scene names to Jinja2 template file names.
+_DIGEST_SCENE_TEMPLATE_MAP: dict[str, str] = {
+    "hook":              "digest_hook_card.html",
+    "headlines":         "digest_headlines_card.html",
+    "deep_dive_what":    "detail_card.html",
+    "deep_dive_action":  "action_card.html",
+    "cta":               "cta_card.html",
+}
+
+#: Positional fallback for digest scenes.
+_DIGEST_SCENE_TEMPLATES_BY_INDEX = [
+    "digest_hook_card.html",
+    "digest_headlines_card.html",
+    "detail_card.html",
+    "action_card.html",
+    "cta_card.html",
+]
+
+
+def load_articles_by_date(date_str: str, posts_dir: Path) -> list[dict]:
+    """Load all published Hugo articles for a given date, sorted by relevance.
+
+    Scans *posts_dir* for files whose name starts with *date_str* (YYYY-MM-DD),
+    parses each file's frontmatter via :func:`load_article`, and returns them
+    sorted by ``relevance_score`` descending.
+
+    Args:
+        date_str:  Date string in YYYY-MM-DD format.
+        posts_dir: Directory containing Hugo markdown posts.
+
+    Returns:
+        List of article dicts (same schema as :func:`load_article`), sorted
+        by relevance_score descending.  Each dict also gains a
+        ``relevance_score`` key (float, default 0.0).
+
+    Raises:
+        FileNotFoundError: If no articles match the given date.
+    """
+    matches = list(posts_dir.glob(f"{date_str}-*.md"))
+    if not matches:
+        raise FileNotFoundError(
+            f"No articles found for date {date_str!r} in {posts_dir}"
+        )
+
+    articles = []
+    for path in matches:
+        # Extract slug from filename: "2026-12-06-some-slug.md" → "some-slug"
+        stem = path.stem  # "2026-12-06-some-slug"
+        slug = stem[len(date_str) + 1:]  # strip date prefix + hyphen
+
+        text = path.read_text(encoding="utf-8")
+        m = re.match(r"^---\s*\n(.*?)\n---", text, re.DOTALL)
+        raw = m.group(1) if m else ""
+
+        # Check for draft status
+        draft_match = re.search(r"^draft:\s*(.+)$", raw, re.MULTILINE)
+        if draft_match and draft_match.group(1).strip().lower() == "true":
+            continue
+
+        try:
+            article = load_article(slug, posts_dir)
+        except FileNotFoundError:
+            continue
+
+        # Extract relevance_score (not in load_article's return)
+        score_match = re.search(r"^relevance_score:\s*(.+)$", raw, re.MULTILINE)
+        article["relevance_score"] = float(
+            score_match.group(1).strip() if score_match else "0"
+        )
+
+        articles.append(article)
+
+    if not articles:
+        raise FileNotFoundError(
+            f"No published articles found for date {date_str!r} in {posts_dir}"
+        )
+
+    articles.sort(key=lambda a: a["relevance_score"], reverse=True)
+    return articles
+
+
+def build_digest_system_prompt() -> str:
+    """Return the system prompt for the daily digest video script generator.
+
+    Instructs Claude to produce a casual-tone 5-scene Hybrid Roundup script:
+    hook → headlines → deep dive what → deep dive action → CTA.
+
+    Returns:
+        A string containing the full system prompt.
+    """
+    return (
+        "You are a cybersecurity video scriptwriter for Grid the Grey, a channel "
+        "that distils complex AI security news into sharp, 60-second video shorts.\n\n"
+        "Your task: given a batch of articles published on a single day, produce a "
+        "daily digest video script as a single valid JSON object — no prose, no "
+        "markdown, no explanation.\n\n"
+        "VIDEO STRUCTURE (Hybrid Roundup — 5 scenes):\n\n"
+        "Scene 1 — HOOK (≈8 seconds narration):\n"
+        "  Open with a bold, attention-grabbing line about the day's biggest theme.\n"
+        "  Mention the total story count. The first 3 seconds must stop someone mid-scroll.\n\n"
+        "Scene 2 — HEADLINES (≈15 seconds narration):\n"
+        "  Rapid-fire summary of ALL stories: one sentence per article, naming the\n"
+        "  key actor and what happened. Order by relevance (highest first).\n"
+        "  Use casual connectors between stories: 'Here's what happened.', 'The big one —',\n"
+        "  'Then we've got', 'Wild one —', 'Also today —', 'And...'.\n"
+        "  Keep it punchy — this is a news ticker, not analysis.\n\n"
+        "Scene 3 — DEEP DIVE: WHAT HAPPENED (≈15 seconds narration):\n"
+        "  Focus on the single highest-scored story. Explain what happened, who\n"
+        "  is affected, and the technical detail that matters most.\n"
+        "  Use a casual transition like 'Let's dig into the top story.'\n\n"
+        "Scene 4 — DEEP DIVE: WHAT TO DO (≈12 seconds narration):\n"
+        "  Still focused on the top story. Give 2-3 concrete defender actions.\n"
+        "  Frame for a CISO or security engineer audience.\n"
+        "  Open casually: 'So what do you do about it?'\n\n"
+        "Scene 5 — CTA (≈5 seconds narration):\n"
+        "  Sign off with something like 'Full breakdown of all N stories on Grid the\n"
+        "  Grey dot com. Link's in the description.'\n\n"
+        "Output schema (strict):\n"
+        "{\n"
+        '  "digest_date": "<YYYY-MM-DD>",\n'
+        '  "story_count": <number>,\n'
+        '  "top_story_slug": "<slug of the highest-scored article>",\n'
+        '  "scenes": [\n'
+        "    {\n"
+        '      "scene": "<scene name: hook | headlines | deep_dive_what | deep_dive_action | cta>",\n'
+        '      "narration": "<spoken narration for TTS>",\n'
+        '      "on_screen_text": "<punchy text shown on screen, max 4 lines>",\n'
+        '      "visual_keywords": ["<keyword>", ...]\n'
+        "    }\n"
+        "  ],\n"
+        '  "youtube_title": "<under 70 chars, power words, no clickbait>",\n'
+        '  "youtube_description": "<2-3 sentences summarising the day + link to site>",\n'
+        '  "youtube_tags": ["<tag>", ...],\n'
+        '  "linkedin_post": "<engaging post with hashtags and link to site>"\n'
+        "}\n\n"
+        "Rules:\n"
+        "- Exactly 5 scenes in the order above.\n"
+        "- Total narration across ALL 5 scenes: under 170 words (≈55 seconds at TTS pace).\n"
+        "- on_screen_text: punchy and scannable. Max 4 lines per scene.\n"
+        "  For the headlines scene, list each story as a one-line bullet with a threat-level\n"
+        "  indicator prefix (🔴 for CRITICAL, 🟠 for HIGH, 🟡 for MEDIUM, 🟢 for LOW).\n"
+        "- youtube_title: format as 'AI Security Daily — {Mon DD}: {hook phrase}'.\n"
+        "- Include https://gridthegrey.com in both youtube_description and linkedin_post.\n"
+        "- Narration tone: casual and conversational, like a sharp colleague briefing you,\n"
+        "  not a news anchor. Use contractions, natural transitions, and reactions\n"
+        "  ('So...', 'Yeah, that happened.', 'Wild one —', 'Here's the thing.').\n"
+        "- Output ONLY the JSON object. Do not wrap it in markdown fences."
+    )
+
+
+def generate_digest_script(
+    articles: list[dict],
+    digest_date: str,
+    client,
+    model: str,
+) -> dict:
+    """Call Claude to generate a 5-scene daily digest video script.
+
+    Builds a user message from all articles' metadata, calls the Claude API,
+    strips markdown fences, parses JSON, and retries once on parse failure.
+
+    Args:
+        articles:    List of article dicts sorted by relevance_score descending.
+        digest_date: Date string in YYYY-MM-DD format.
+        client:      An anthropic.Anthropic client instance.
+        model:       Claude model identifier string.
+
+    Returns:
+        Dict with keys: digest_date, story_count, top_story_slug, scenes
+        (list of 5 dicts), youtube_title, youtube_description,
+        youtube_tags, linkedin_post.
+
+    Raises:
+        ValueError: If the API returns malformed JSON on both attempts.
+    """
+    system_prompt = build_digest_system_prompt()
+
+    # Build user message
+    lines = [
+        f"Daily Digest Date: {digest_date}",
+        f"Total Articles: {len(articles)}",
+        f"Site URL: {SITE_URL}",
+        "",
+        "=" * 60,
+        "ARTICLES (sorted by relevance score, highest first):",
+        "=" * 60,
+        "",
+    ]
+
+    for i, art in enumerate(articles, 1):
+        lines.append(f"--- Article {i} of {len(articles)} ---")
+        lines.append(f"Title: {art.get('title', '')}")
+        lines.append(f"Slug: {art.get('slug', '')}")
+        lines.append(f"Relevance Score: {art.get('relevance_score', 0)}")
+        lines.append(f"Threat Level: {art.get('threat_level', '')}")
+        lines.append(f"Source: {art.get('source', '')}")
+        lines.append(f"Article URL: {art.get('article_url', '')}")
+        lines.append(f"Summary: {art.get('summary', '')}")
+        lines.append(f"TL;DR — What: {art.get('tldr_what', '')}")
+        if art.get("tldr_who_at_risk"):
+            lines.append(f"TL;DR — Who's at risk: {art['tldr_who_at_risk']}")
+        if art.get("tldr_actions"):
+            lines.append("TL;DR — Actions:")
+            for action in art["tldr_actions"]:
+                lines.append(f"  - {action}")
+        lines.append(f"Categories: {', '.join(art.get('categories', []))}")
+        mitre_str = ", ".join(art.get("mitre_techniques", []))
+        if mitre_str:
+            lines.append(f"MITRE ATT&CK: {mitre_str}")
+        owasp_str = ", ".join(art.get("owasp_categories", []))
+        if owasp_str:
+            lines.append(f"OWASP: {owasp_str}")
+        lines.append("")
+
+    lines.append("=" * 60)
+    lines.append("Generate the 5-scene daily digest video script JSON now.")
+    user_msg = "\n".join(lines)
+
+    def _call_and_parse() -> dict:
+        response = client.messages.create(
+            model=model,
+            max_tokens=2048,
+            system=system_prompt,
+            messages=[{"role": "user", "content": user_msg}],
+        )
+        raw = response.content[0].text.strip()
+        raw = re.sub(r"^```(?:json)?\s*", "", raw)
+        raw = re.sub(r"\s*```$", "", raw)
+        result = json.loads(raw)
+        # Validate structure
+        if "scenes" not in result:
+            raise ValueError("generate_digest_script: response missing 'scenes' key")
+        if len(result.get("scenes", [])) != 5:
+            raise ValueError(
+                f"generate_digest_script: expected 5 scenes, got "
+                f"{len(result.get('scenes', []))}"
+            )
+        for i, scene in enumerate(result["scenes"]):
+            for key in ("narration", "on_screen_text"):
+                if key not in scene:
+                    raise ValueError(
+                        f"generate_digest_script: scene {i} missing '{key}'"
+                    )
+        return result
+
+    try:
+        return _call_and_parse()
+    except json.JSONDecodeError:
+        pass  # retry once
+
+    try:
+        return _call_and_parse()
+    except json.JSONDecodeError as exc:
+        raise ValueError(
+            f"generate_digest_script: Claude returned malformed JSON on both attempts. "
+            f"JSONDecodeError: {exc}"
+        ) from exc
+
+
+def build_digest_scene_context(
+    scene: dict,
+    articles: list[dict],
+    top_article: dict,
+    digest_date: str,
+) -> dict:
+    """Build a Jinja2 template context for a digest scene.
+
+    For the hook and headlines scenes, provides digest-level metadata
+    (date, story count, story list).  For deep-dive and CTA scenes,
+    provides the top article's metadata (same as single-article mode).
+
+    Args:
+        scene:       Scene dict from ``generate_digest_script()["scenes"]``.
+        articles:    Full list of article dicts for the day.
+        top_article: The highest-scored article dict.
+        digest_date: Date string in YYYY-MM-DD format.
+
+    Returns:
+        A flat dict combining scene and article data, with extra keys:
+        ``digest_date``, ``story_count``, ``digest_stories`` (for headlines).
+    """
+    scene_name = scene.get("scene", "").lower().strip()
+
+    # Base context from the top article (for deep dive + CTA scenes)
+    ctx: dict = {
+        "title":            top_article.get("title", ""),
+        "summary":          top_article.get("summary", ""),
+        "threat_level":     top_article.get("threat_level", "") or "MEDIUM",
+        "categories":       top_article.get("categories") or [],
+        "tags":             top_article.get("tags") or [],
+        "mitre_techniques": top_article.get("mitre_techniques") or [],
+        "owasp_categories": top_article.get("owasp_categories") or [],
+        "tldr_actions":     top_article.get("tldr_actions") or [],
+        "source":           top_article.get("source", ""),
+        "source_url":       top_article.get("source_url", ""),
+        "article_url":      SITE_URL,  # site URL for digest (not single article)
+        "slug":             top_article.get("slug", ""),
+        "date":             digest_date,
+    }
+
+    # Digest-specific context
+    ctx["digest_date"] = digest_date
+    ctx["story_count"] = len(articles)
+
+    # For the headlines template: a list of {title, threat_level} dicts
+    ctx["digest_stories"] = [
+        {
+            "title": art.get("title", ""),
+            "threat_level": (art.get("threat_level", "") or "MEDIUM").upper(),
+        }
+        for art in articles
+    ]
+
+    # Overlay scene fields
+    ctx.update({
+        "scene":          scene.get("scene", ""),
+        "narration":      scene.get("narration", ""),
+        "on_screen_text": scene.get("on_screen_text", ""),
+        "visual_keywords": scene.get("visual_keywords") or [],
+    })
+
+    return ctx
+
+
+def render_digest_scene_cards(
+    script: dict,
+    articles: list[dict],
+    top_article: dict,
+    digest_date: str,
+    output_dir: Path,
+) -> list[Path]:
+    """Render each scene in a digest *script* to a PNG card.
+
+    Uses digest-specific template mapping for hook and headlines scenes,
+    and reuses existing detail/action/cta templates for the deep-dive
+    and CTA scenes.
+
+    Args:
+        script:      Dict returned by ``generate_digest_script()``.
+        articles:    Full list of article dicts for the day.
+        top_article: The highest-scored article dict.
+        digest_date: Date string in YYYY-MM-DD format.
+        output_dir:  Directory in which to write PNG files.  Must exist.
+
+    Returns:
+        List of ``Path`` objects for the written PNG files, in scene order.
+    """
+    if not HAS_PLAYWRIGHT:
+        raise ImportError(
+            "playwright is required for card rendering. "
+            "Install with: pip install playwright && playwright install chromium"
+        )
+
+    env = Environment(
+        loader=FileSystemLoader(str(TEMPLATES_DIR)),
+        autoescape=True,
+    )
+
+    output_paths: list[Path] = []
+
+    for i, scene in enumerate(script.get("scenes", [])):
+        scene_name = scene.get("scene", "").lower().strip()
+        template_name = _DIGEST_SCENE_TEMPLATE_MAP.get(
+            scene_name,
+            _DIGEST_SCENE_TEMPLATES_BY_INDEX[i]
+            if i < len(_DIGEST_SCENE_TEMPLATES_BY_INDEX)
+            else "detail_card.html",
+        )
+
+        tmpl = env.get_template(template_name)
+        ctx = build_digest_scene_context(scene, articles, top_article, digest_date)
+        html_content = tmpl.render(**ctx)
+
+        output_path = output_dir / f"scene_{i}.png"
+        render_html_to_png(html_content, output_path)
+        output_paths.append(output_path)
+
+    return output_paths
+
+
+def process_digest(
+    date_str: str,
+    output_dir: Path,
+    posts_dir: Path,
+    voice: str = TTS_VOICE,
+    speaking_rate: float = TTS_SPEAKING_RATE,
+    model: str = VIDEO_CLAUDE_MODEL,
+) -> dict:
+    """Run the full daily digest video pipeline for a given date.
+
+    Orchestrates:
+      1. Load all published articles for the date.
+      2. Generate 5-scene digest narration script via Claude.
+      3. Synthesise per-scene MP3 audio and measure durations.
+      4. Write SRT captions file.
+      5. Render scene card PNGs via Playwright.
+      6. Assemble MP4 via ffmpeg.
+      7. Write metadata JSON.
+      8. Clean up temp dir on success.
+
+    Args:
+        date_str:      Date in YYYY-MM-DD format.
+        output_dir:    Directory for final outputs (MP4 + metadata JSON).
+        posts_dir:     Directory containing Hugo markdown posts.
+        voice:         Google Cloud TTS voice name.
+        speaking_rate: TTS speaking rate multiplier.
+        model:         Claude model identifier.
+
+    Returns:
+        Dict with:
+          ``video_path`` (Path), ``metadata`` (dict),
+          ``total_duration_sec`` (float), ``story_count`` (int).
+    """
+    if _anthropic is None:
+        raise ImportError(
+            "anthropic SDK is required. Install with: pip install anthropic"
+        )
+
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    # ── 1. Load articles ──────────────────────────────────────────────────────
+    print(f"[digest_pipeline] Loading articles for date: {date_str}", file=sys.stderr)
+    articles = load_articles_by_date(date_str, Path(posts_dir))
+    print(f"[digest_pipeline]   Found {len(articles)} articles", file=sys.stderr)
+    for art in articles:
+        print(
+            f"[digest_pipeline]   {art['relevance_score']:5.1f}  "
+            f"{art.get('threat_level', '?'):8s}  {art['title']!r}",
+            file=sys.stderr,
+        )
+
+    top_article = articles[0]
+
+    # ── 2. Generate digest script ─────────────────────────────────────────────
+    print("[digest_pipeline] Generating digest script …", file=sys.stderr)
+    client = _anthropic.Anthropic()
+    script = generate_digest_script(articles, date_str, client, model)
+    print(f"[digest_pipeline]   YouTube title: {script.get('youtube_title', '')!r}", file=sys.stderr)
+
+    # Use a temp dir for all intermediate artefacts
+    work_dir = Path(tempfile.mkdtemp(prefix=f"vd_{date_str}_"))
+
+    try:
+        # ── 3. Synthesise audio ───────────────────────────────────────────────
+        print("[digest_pipeline] Generating scene audio …", file=sys.stderr)
+        scenes = generate_scene_audio(script["scenes"], work_dir, voice, speaking_rate)
+        total_duration = sum(s["audio_duration_sec"] for s in scenes)
+        print(f"[digest_pipeline]   Total duration: {total_duration:.1f}s", file=sys.stderr)
+
+        # ── 4. Write SRT captions ─────────────────────────────────────────────
+        print("[digest_pipeline] Writing captions …", file=sys.stderr)
+        srt_content = generate_srt_captions(scenes)
+        srt_path = work_dir / "captions.srt"
+        srt_path.write_text(srt_content, encoding="utf-8")
+
+        # ── 5. Render scene card PNGs ─────────────────────────────────────────
+        print("[digest_pipeline] Rendering digest scene cards …", file=sys.stderr)
+        card_paths = render_digest_scene_cards(
+            script, articles, top_article, date_str, work_dir,
+        )
+
+        # ── 6. Assemble MP4 ───────────────────────────────────────────────────
+        print("[digest_pipeline] Assembling video …", file=sys.stderr)
+        output_path = output_dir / f"digest-{date_str}.mp4"
+        assemble_video(card_paths, scenes, srt_path, output_path)
+        print(f"[digest_pipeline]   Video written: {output_path}", file=sys.stderr)
+
+        # ── 7. Write metadata JSON ────────────────────────────────────────────
+        metadata = {
+            "digest_date":         date_str,
+            "story_count":         len(articles),
+            "top_story_slug":      script.get("top_story_slug", ""),
+            "youtube_title":       script.get("youtube_title", ""),
+            "youtube_description": script.get("youtube_description", ""),
+            "youtube_tags":        script.get("youtube_tags", []),
+            "linkedin_post":       script.get("linkedin_post", ""),
+        }
+        metadata_path = output_dir / f"digest-{date_str}_metadata.json"
+        metadata_path.write_text(
+            json.dumps(metadata, indent=2, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        print(f"[digest_pipeline]   Metadata written: {metadata_path}", file=sys.stderr)
+
+    except Exception:
+        # Leave work_dir intact on failure for debugging
+        raise
+
+    # ── 8. Clean up temp dir ──────────────────────────────────────────────────
+    shutil.rmtree(work_dir, ignore_errors=True)
+
+    return {
+        "video_path": output_path,
+        "metadata": metadata,
+        "total_duration_sec": total_duration,
+        "story_count": len(articles),
+    }
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # Main Orchestrator (Task 6)
 # ─────────────────────────────────────────────────────────────────────────────
 
@@ -1004,20 +1508,34 @@ def main() -> None:
 
     Usage::
 
+        # Article mode (existing):
         python video_pipeline.py --slugs slug1,slug2 [--output-dir DIR]
-                                  [--posts-dir DIR] [--voice VOICE]
-                                  [--speaking-rate RATE] [--model MODEL]
 
-    Exits 0 if all slugs succeed, 1 if any fail.
+        # Digest mode (new):
+        python video_pipeline.py --mode digest --date 2026-12-06 [--output-dir DIR]
+
+    Exits 0 on success, 1 on failure.
     """
     parser = argparse.ArgumentParser(
         description="Grid the Grey — Shorts Video Pipeline",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     parser.add_argument(
+        "--mode",
+        choices=["article", "digest"],
+        default="article",
+        help="Pipeline mode: 'article' for single-article videos, "
+             "'digest' for daily digest video",
+    )
+    parser.add_argument(
         "--slugs",
-        required=True,
-        help="Comma-separated list of article slugs to process",
+        default="",
+        help="Comma-separated list of article slugs to process (article mode)",
+    )
+    parser.add_argument(
+        "--date",
+        default="",
+        help="Digest date in YYYY-MM-DD format; defaults to yesterday (digest mode)",
     )
     parser.add_argument(
         "--output-dir",
@@ -1052,6 +1570,42 @@ def main() -> None:
     )
     args = parser.parse_args()
 
+    # ── Digest mode ───────────────────────────────────────────────────────────
+    if args.mode == "digest":
+        from datetime import datetime, timedelta, timezone
+
+        date_str = args.date.strip()
+        if not date_str:
+            # Default to yesterday (UTC)
+            yesterday = datetime.now(tz=timezone.utc) - timedelta(days=1)
+            date_str = yesterday.strftime("%Y-%m-%d")
+            print(f"[digest] No --date provided, defaulting to yesterday: {date_str}", file=sys.stderr)
+
+        print(f"\n{'=' * 60}", file=sys.stderr)
+        print(f"[digest] Generating daily digest video for {date_str}", file=sys.stderr)
+        try:
+            result = process_digest(
+                date_str=date_str,
+                output_dir=args.output_dir,
+                posts_dir=args.posts_dir,
+                voice=args.voice,
+                speaking_rate=args.speaking_rate,
+                model=args.model,
+            )
+            print(f"\n{'=' * 60}", file=sys.stderr)
+            print(
+                f"[digest] SUCCESS: {result['story_count']} stories, "
+                f"{result['total_duration_sec']:.1f}s, {result['video_path']}",
+                file=sys.stderr,
+            )
+        except Exception as exc:  # noqa: BLE001
+            msg = f"{type(exc).__name__}: {exc}"
+            print(f"[digest] FAILED: {msg}", file=sys.stderr)
+            sys.exit(1)
+
+        return
+
+    # ── Article mode (default) ────────────────────────────────────────────────
     slugs = [s.strip() for s in args.slugs.split(",") if s.strip()]
     if not slugs:
         print("ERROR: --slugs must be a non-empty comma-separated list.", file=sys.stderr)
