@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=1080, initial-scale=1.0"/>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body {
+    width: 1080px;
+    height: 1920px;
+    overflow: hidden;
+    background: #0a0a0f;
+  }
+
+  /* Default cybersecurity grid animation — pulsing nodes & scan lines */
+  .bg-container {
+    position: absolute;
+    inset: 0;
+    opacity: 1.0;
+    overflow: hidden;
+  }
+
+  /* Grid overlay */
+  .grid {
+    position: absolute;
+    inset: 0;
+    opacity: 0.06;
+    background-image:
+      linear-gradient(to right, rgba(255,59,59,0.4) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(255,59,59,0.4) 1px, transparent 1px);
+    background-size: 90px 90px;
+  }
+
+  /* Diagonal scan lines */
+  .scan-line {
+    position: absolute;
+    width: 200%;
+    height: 2px;
+    background: linear-gradient(
+      to right,
+      transparent 0%,
+      rgba(255, 59, 59, 0.3) 40%,
+      rgba(255, 59, 59, 0.5) 50%,
+      rgba(255, 59, 59, 0.3) 60%,
+      transparent 100%
+    );
+    transform: rotate(var(--angle));
+    animation: scanMove var(--speed) linear infinite;
+  }
+
+  @keyframes scanMove {
+    0% { transform: rotate(var(--angle)) translateX(-120%); }
+    100% { transform: rotate(var(--angle)) translateX(120%); }
+  }
+
+  /* Pulsing nodes */
+  .node {
+    position: absolute;
+    width: var(--size);
+    height: var(--size);
+    border: 2px solid rgba(255, 59, 59, 0.4);
+    border-radius: 50%;
+    animation: nodePulse var(--speed) ease-in-out infinite;
+  }
+
+  .node::after {
+    content: '';
+    position: absolute;
+    inset: 3px;
+    border-radius: 50%;
+    background: rgba(255, 59, 59, 0.1);
+  }
+
+  @keyframes nodePulse {
+    0%, 100% { opacity: 0.2; transform: scale(1); }
+    50% { opacity: 0.7; transform: scale(1.2); }
+  }
+
+  /* Connection lines between nodes */
+  .conn {
+    position: absolute;
+    height: 1px;
+    background: linear-gradient(
+      to right,
+      transparent,
+      rgba(255, 59, 59, 0.25),
+      transparent
+    );
+    animation: connPulse var(--speed) ease-in-out infinite;
+  }
+
+  @keyframes connPulse {
+    0%, 100% { opacity: 0.15; }
+    50% { opacity: 0.5; }
+  }
+
+  /* Vertical sweep */
+  .v-sweep {
+    position: absolute;
+    left: 0;
+    width: 100%;
+    height: 200px;
+    background: linear-gradient(
+      to bottom,
+      transparent,
+      rgba(255, 59, 59, 0.04),
+      transparent
+    );
+    animation: sweepV 10s linear infinite;
+  }
+
+  @keyframes sweepV {
+    0% { top: -200px; }
+    100% { top: 2120px; }
+  }
+</style>
+</head>
+<body>
+<div class="bg-container">
+
+  <!-- Grid -->
+  <div class="grid"></div>
+
+  <!-- Diagonal scan lines -->
+  <div class="scan-line" style="top: 400px; --angle: 15deg; --speed: 12s;"></div>
+  <div class="scan-line" style="top: 1000px; --angle: -10deg; --speed: 15s; animation-delay: -5s;"></div>
+  <div class="scan-line" style="top: 1600px; --angle: 8deg; --speed: 11s; animation-delay: -3s;"></div>
+
+  <!-- Pulsing nodes -->
+  <div class="node" style="left: 150px; top: 250px; --size: 20px; --speed: 3s;"></div>
+  <div class="node" style="left: 480px; top: 420px; --size: 26px; --speed: 4s; animation-delay: -1s;"></div>
+  <div class="node" style="left: 820px; top: 180px; --size: 18px; --speed: 3.5s; animation-delay: -2s;"></div>
+  <div class="node" style="left: 300px; top: 750px; --size: 22px; --speed: 4.5s; animation-delay: -0.5s;"></div>
+  <div class="node" style="left: 700px; top: 650px; --size: 24px; --speed: 3s; animation-delay: -1.5s;"></div>
+  <div class="node" style="left: 100px; top: 1050px; --size: 20px; --speed: 5s; animation-delay: -3s;"></div>
+  <div class="node" style="left: 540px; top: 1100px; --size: 28px; --speed: 3.5s; animation-delay: -2s;"></div>
+  <div class="node" style="left: 900px; top: 950px; --size: 18px; --speed: 4s; animation-delay: -1s;"></div>
+  <div class="node" style="left: 250px; top: 1400px; --size: 22px; --speed: 3s; animation-delay: -4s;"></div>
+  <div class="node" style="left: 650px; top: 1350px; --size: 20px; --speed: 4.5s; animation-delay: -2.5s;"></div>
+  <div class="node" style="left: 950px; top: 1550px; --size: 24px; --speed: 3.5s; animation-delay: -1s;"></div>
+  <div class="node" style="left: 400px; top: 1700px; --size: 20px; --speed: 4s; animation-delay: -3.5s;"></div>
+
+  <!-- Connection lines -->
+  <div class="conn" style="left: 160px; top: 260px; width: 320px; --speed: 5s;"></div>
+  <div class="conn" style="left: 490px; top: 430px; width: 230px; --speed: 6s; animation-delay: -2s;"></div>
+  <div class="conn" style="left: 310px; top: 760px; width: 390px; --speed: 4.5s; animation-delay: -1s;"></div>
+  <div class="conn" style="left: 110px; top: 1060px; width: 430px; --speed: 7s; animation-delay: -3s;"></div>
+  <div class="conn" style="left: 550px; top: 1110px; width: 360px; --speed: 5.5s; animation-delay: -4s;"></div>
+  <div class="conn" style="left: 260px; top: 1410px; width: 400px; --speed: 6s; animation-delay: -1.5s;"></div>
+
+  <!-- Vertical sweep -->
+  <div class="v-sweep"></div>
+
+</div>
+</body>
+</html>

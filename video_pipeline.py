@@ -214,6 +214,8 @@ def build_video_system_prompt() -> str:
         "- on_screen_text: punchy and scannable, maximum 3 lines per scene.\n"
         "- youtube_title: under 70 characters, include power words, avoid misleading claims.\n"
         "- Include the article_url in both youtube_description and linkedin_post.\n"
+        "- NEVER put CVE numbers (e.g. CVE-2026-12345) in narration text — they sound\n"
+        "  terrible when read aloud. Put them in on_screen_text instead.\n"
         "- Output ONLY the JSON object. Do not wrap it in markdown fences."
     )
 
@@ -441,6 +443,19 @@ def generate_scene_audio(
 
     for i, scene in enumerate(scenes):
         narration_text = scene.get("narration", "")
+
+        # Strip CVE / CWE identifiers — they're visual-only, unreadable by TTS.
+        # Matches patterns like "CVE-2026-145693", "CWE-79", etc.
+        narration_text = re.sub(
+            r'\bCVE-\d[\d-]*\d\b', '', narration_text
+        )
+        narration_text = re.sub(
+            r'\bCWE-\d+\b', '', narration_text
+        )
+        # Clean up artefacts: double spaces, orphaned parens/commas
+        narration_text = re.sub(r'\(\s*\)', '', narration_text)
+        narration_text = re.sub(r'\s{2,}', ' ', narration_text).strip()
+
         words = narration_text.split()
 
         # Build SSML with <mark> tags at each word boundary for precise timing
@@ -1231,6 +1246,9 @@ def build_digest_system_prompt(num_articles: int) -> str:
         "  not a news anchor. Use contractions, natural transitions, and reactions\n"
         "  ('So...', 'Yeah, that happened.', 'Wild one —', 'Here's the thing.').\n"
         "- Each story_N scene MUST include the article's 'slug' field.\n"
+        "- NEVER put CVE numbers (e.g. CVE-2026-12345) in narration text — they sound\n"
+        "  terrible when read aloud. Put them in on_screen_text instead. Refer to\n"
+        "  vulnerabilities by name or description in the narration.\n"
         "- Output ONLY the JSON object. Do not wrap it in markdown fences."
     )
 
@@ -1496,6 +1514,111 @@ def render_digest_scene_cards(
     return output_paths
 
 
+def _find_or_render_bg(article: dict, work_dir: Path) -> Path | None:
+    """Find a pre-rendered background MP4 or render one from HTML on the fly.
+
+    Lookup order:
+      1. ``bg_{category}.mp4`` (pre-rendered, in TEMPLATES_DIR)
+      2. ``bg_{category}.html`` → render to MP4 in *work_dir*
+      3. ``bg_default.html`` → render to MP4 in *work_dir*
+      4. None (no background)
+
+    Args:
+        article:  Article dict with a ``categories`` key.
+        work_dir: Temporary directory for rendered output.
+
+    Returns:
+        Path to a background MP4, or None.
+    """
+    categories = article.get("categories", [])
+    cat_slug = categories[0].lower().replace(" ", "-") if categories else "default"
+
+    # 1. Pre-rendered MP4
+    mp4_candidate = TEMPLATES_DIR / f"bg_{cat_slug}.mp4"
+    if mp4_candidate.exists():
+        print(f"[bg] Using pre-rendered: {mp4_candidate.name}", file=sys.stderr)
+        return mp4_candidate
+
+    # 2. Category-specific HTML → render to MP4
+    html_candidate = TEMPLATES_DIR / f"bg_{cat_slug}.html"
+    if not html_candidate.exists():
+        # 3. Fall back to default
+        html_candidate = TEMPLATES_DIR / "bg_default.html"
+
+    if html_candidate.exists() and HAS_PLAYWRIGHT:
+        print(f"[bg] Rendering {html_candidate.name} → MP4 …", file=sys.stderr)
+        rendered_path = work_dir / f"bg_{cat_slug}.mp4"
+        try:
+            _render_bg_html_to_mp4(html_candidate, rendered_path, duration=5.0, fps=15)
+            print(f"[bg]   Done: {rendered_path.stat().st_size / 1024:.0f} KB", file=sys.stderr)
+            return rendered_path
+        except Exception as exc:  # noqa: BLE001
+            print(f"[bg]   Render failed: {exc}", file=sys.stderr)
+
+    print("[bg] No background available", file=sys.stderr)
+    return None
+
+
+def _render_bg_html_to_mp4(
+    html_path: Path,
+    output_path: Path,
+    duration: float = 5.0,
+    fps: int = 15,
+) -> Path:
+    """Render an HTML animation to a looping MP4 via Playwright + ffmpeg.
+
+    Uses a low FPS (15) and short duration (5s) to keep rendering fast
+    on CI runners.  The video is looped by ffmpeg during assembly.
+
+    Args:
+        html_path:   Path to the background HTML animation file.
+        output_path: Destination path for the MP4.
+        duration:    Loop duration in seconds.
+        fps:         Frames per second.
+
+    Returns:
+        *output_path* on success.
+    """
+    total_frames = int(duration * fps)
+    frame_interval_ms = int(1000.0 / fps)
+
+    with tempfile.TemporaryDirectory() as frames_dir:
+        frames_path = Path(frames_dir)
+
+        with sync_playwright() as p:
+            browser = p.chromium.launch()
+            page = browser.new_page(viewport={"width": 1080, "height": 1920})
+            page.goto(f"file:///{html_path.resolve().as_posix()}")
+            page.wait_for_timeout(500)
+
+            for frame_num in range(total_frames):
+                frame_path = frames_path / f"frame_{frame_num:05d}.png"
+                page.screenshot(path=str(frame_path), type="png")
+                page.wait_for_timeout(frame_interval_ms)
+
+            browser.close()
+
+        # Stitch frames into MP4
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(
+            [
+                "ffmpeg", "-y",
+                "-framerate", str(fps),
+                "-i", str(frames_path / "frame_%05d.png"),
+                "-c:v", "libx264",
+                "-pix_fmt", "yuv420p",
+                "-preset", "ultrafast",
+                "-crf", "28",
+                "-movflags", "+faststart",
+                str(output_path),
+            ],
+            check=True,
+            capture_output=True,
+        )
+
+    return output_path
+
+
 def process_digest(
     date_str: str,
     output_dir: Path,
@@ -1578,19 +1701,8 @@ def process_digest(
             script, articles, top_article, date_str, work_dir,
         )
 
-        # ── 6. Find background video (use top article's category) ─────────────
-        bg_video_path = None
-        categories = top_article.get("categories", [])
-        if categories:
-            cat_slug = categories[0].lower().replace(" ", "-")
-            candidate = TEMPLATES_DIR / f"bg_{cat_slug}.mp4"
-            if candidate.exists():
-                bg_video_path = candidate
-                print(f"[digest_pipeline]   Background: {candidate.name}", file=sys.stderr)
-            else:
-                print(f"[digest_pipeline]   No background MP4 at: {candidate}", file=sys.stderr)
-                bg_files = list(TEMPLATES_DIR.glob("bg_*"))
-                print(f"[digest_pipeline]   Available bg files: {[f.name for f in bg_files]}", file=sys.stderr)
+        # ── 6. Find or render background video ─────────────────────────────────
+        bg_video_path = _find_or_render_bg(top_article, work_dir)
 
         # ── 7. Assemble MP4 ───────────────────────────────────────────────────
         print("[digest_pipeline] Assembling video …", file=sys.stderr)
@@ -1715,21 +1827,8 @@ def process_article(
         print("[video_pipeline] Rendering scene cards …", file=sys.stderr)
         card_paths = render_scene_cards(script, article, work_dir)
 
-        # ── 6. Find category background video (if available) ────────────────
-        bg_video_path = None
-        categories = article.get("categories", [])
-        if categories:
-            cat_slug = categories[0].lower().replace(" ", "-")
-            candidate = TEMPLATES_DIR / f"bg_{cat_slug}.mp4"
-            if candidate.exists():
-                bg_size = candidate.stat().st_size
-                bg_video_path = candidate
-                print(f"[video_pipeline]   Background: {candidate.name} ({bg_size/1024:.0f} KB)", file=sys.stderr)
-            else:
-                print(f"[video_pipeline]   No background MP4 at: {candidate}", file=sys.stderr)
-                # List what's actually in the templates dir for debugging
-                bg_files = list(TEMPLATES_DIR.glob("bg_*"))
-                print(f"[video_pipeline]   Available bg files: {[f.name for f in bg_files]}", file=sys.stderr)
+        # ── 6. Find or render background video ─────────────────────────────────
+        bg_video_path = _find_or_render_bg(article, work_dir)
 
         # ── 7. Assemble MP4 ───────────────────────────────────────────────────
         print("[video_pipeline] Assembling video …", file=sys.stderr)
