@@ -1721,7 +1721,12 @@ def process_digest(
         # ── 7. Assemble MP4 ───────────────────────────────────────────────────
         print("[digest_pipeline] Assembling video …", file=sys.stderr)
         output_path = output_dir / f"digest-{date_str}.mp4"
-        assemble_video(card_paths, scenes, srt_path, output_path, bg_video_path=bg_video_path)
+        # Short crossfade (0.15s) for digest — many quick scenes need near-instant
+        # transitions so the next slide doesn't appear before narration finishes.
+        assemble_video(
+            card_paths, scenes, srt_path, output_path,
+            crossfade_duration=0.15, bg_video_path=bg_video_path,
+        )
         print(f"[digest_pipeline]   Video written: {output_path}", file=sys.stderr)
 
         # ── 8. Write metadata JSON ────────────────────────────────────────────
