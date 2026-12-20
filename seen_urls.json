@@ -1484,6 +1484,8 @@
     "https://techcrunch.com/2026/12/18/openai-adds-live-video-chat-to-chatgpt",
     "https://techcrunch.com/2026/12/19/faa-whistleblower-says-ai-rollout-is-leaving-air-traffic-controllers-confused-and-frustrated",
     "https://techcrunch.com/2026/12/19/is-anthropic-restricting-ai-research-for-safety-or-to-kneecap-its-competitors",
+    "https://techcrunch.com/2026/12/20/a16zs-martin-casado-has-been-so-successful-in-ai-hes-building-his-own-westworld",
+    "https://techcrunch.com/2026/12/20/timothee-chalamet-closes-snl-with-a-plea-for-ai-guardrails",
     "https://techcrunch.com/podcast/ai-data-centers-are-becoming-harder-to-build-and-neoclouds-are-feeling-it",
     "https://techcrunch.com/podcast/building-on-open-source-ai-hugging-faces-policy-chief-on-the-costs-risks-and-trade-offs",
     "https://techcrunch.com/podcast/how-a-blue-wave-midterm-might-reshape-the-ai-industry",
@@ -2243,6 +2245,7 @@
     "https://www.bleepingcomputer.com/news/security/gskill-website-hacked-to-distribute-malware-in-software-downloads",
     "https://www.bleepingcomputer.com/news/security/gyazo-server-flaw-exploited-to-steal-236-million-user-records",
     "https://www.bleepingcomputer.com/news/security/hacker-gets-8-years-for-stealing-33-million-from-taxpayers",
+    "https://www.bleepingcomputer.com/news/security/hacker-sentenced-for-russian-backed-attacks-on-us-energy-sector",
     "https://www.bleepingcomputer.com/news/security/hacker-used-artex-ai-and-claude-agents-to-target-south-korean-banks",
     "https://www.bleepingcomputer.com/news/security/hackers-abuse-faronics-deploy-admin-tool-to-install-screenconnect",
     "https://www.bleepingcomputer.com/news/security/hackers-abuse-ftp-server-banners-to-deliver-new-windows-malware",
@@ -3079,6 +3082,7 @@
     "https://www.darkreading.com/cybersecurity-operations/germany-crime-service-investment-fraud",
     "https://www.darkreading.com/cybersecurity-operations/getting-past-post-quantum-cryptography-discovery",
     "https://www.darkreading.com/cybersecurity-operations/how-ciso-cmo-alliance-builds-trust-before-crisis",
+    "https://www.darkreading.com/cybersecurity-operations/how-ciso-compressing-post-quantum-migration-plans",
     "https://www.darkreading.com/cybersecurity-operations/how-southeastern-university-handle-data",
     "https://www.darkreading.com/cybersecurity-operations/ibm-resets-pqc-timeline-moves-trust-roots",
     "https://www.darkreading.com/cybersecurity-operations/incidents-move-fast-pen-paper",
@@ -4147,6 +4151,7 @@
     "https://www.securityweek.com/mind-secures-72-million-for-ai-powered-dlp",
     "https://www.securityweek.com/mint-security-emerges-from-stealth-with-35-million-in-funding",
     "https://www.securityweek.com/mirai-botnet-operators-join-php2shell-attacks-as-aslr-bypass-exploits-emerge",
+    "https://www.securityweek.com/mitel-details-eight-exploited-micollab-flaws-as-cisa-sounds-alarm",
     "https://www.securityweek.com/mitel-micollab-zero-days-exploited-in-suspected-ai-assisted-attacks",
     "https://www.securityweek.com/mitre-attck-v20-catalogs-ai-abuse-mfa-bypass-water-utility-attacks",
     "https://www.securityweek.com/mixpanel-resets-credentials-in-response-to-cyberattack",
@@ -4735,6 +4740,7 @@
     "https://www.theverge.com/ai-artificial-intelligence/1058774/meta-ai-data-center-baaja-permitting-law",
     "https://www.theverge.com/ai-artificial-intelligence/1059029/anthropic-claude-conjectures-biology-hypotheses",
     "https://www.theverge.com/ai-artificial-intelligence/1059712/openai-chatgpt-skydive-windows-voice-control",
+    "https://www.theverge.com/ai-artificial-intelligence/1059950/openai-solves-another-millennium-prize-mathematics-problem",
     "https://www.theverge.com/ai-artificial-intelligence/902546/data-centers-ai-energy-power-grids-controversy",
     "https://www.theverge.com/ai-artificial-intelligence/981283/mozilla-firefox-smart-window-ai-features",
     "https://www.theverge.com/ai-artificial-intelligence/981640/openai-security-changes-ai-hugging-face-hack",
@@ -5323,5 +5329,5 @@
     "https://yyhh.org/blog/2026/10/ai-is-a-tool",
     "https://zmievsa.org/posts/the-bitter-lesson-ate-your-ai-factory"
   ],
-  "updated_at": "2026-12-20T11:00:21.175430+00:00"
+  "updated_at": "2026-12-20T18:02:23.367534+00:00"
 }
