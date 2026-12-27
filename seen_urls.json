@@ -1090,6 +1090,9 @@
     "https://simonwillison.net/2026/Dec/25/datasette-sparklines",
     "https://simonwillison.net/2026/Dec/25/pelican-brass-band",
     "https://simonwillison.net/2026/Dec/26/sholto-douglas",
+    "https://simonwillison.net/2026/Dec/27/endings-and-beginnings",
+    "https://simonwillison.net/2026/Dec/27/git-repos-static",
+    "https://simonwillison.net/2026/Dec/27/hn-51072289",
     "https://simonwillison.net/2026/Dec/3/creating-tables-and-data-entry",
     "https://simonwillison.net/2026/Dec/3/datasette-graphql",
     "https://simonwillison.net/2026/Dec/3/matthew-prince",
@@ -1636,6 +1639,7 @@
     "https://techcrunch.com/2026/12/25/2026-was-the-year-ai-pace-quitting-became-a-thing",
     "https://techcrunch.com/2026/12/26/north-korean-crypto-hacks-are-reportedly-powered-by-ai-and-social-engineering",
     "https://techcrunch.com/2026/12/26/study-finds-ai-chatbots-abandon-safe-medical-advice-when-users-push-back",
+    "https://techcrunch.com/2026/12/27/asia-pacific-ends-2026-on-high-cyber-alert",
     "https://techcrunch.com/podcast/ai-data-centers-are-becoming-harder-to-build-and-neoclouds-are-feeling-it",
     "https://techcrunch.com/podcast/building-on-open-source-ai-hugging-faces-policy-chief-on-the-costs-risks-and-trade-offs",
     "https://techcrunch.com/podcast/how-a-blue-wave-midterm-might-reshape-the-ai-industry",
@@ -2787,6 +2791,7 @@
     "https://www.bleepingcomputer.com/news/security/retail-giant-ahold-delhaize-takes-systems-offline-after-cyberattack",
     "https://www.bleepingcomputer.com/news/security/revolut-discloses-data-breach-exposing-financial-info-passports",
     "https://www.bleepingcomputer.com/news/security/revolut-outage-disrupts-online-banking-operations-worldwide",
+    "https://www.bleepingcomputer.com/news/security/rogers-warns-of-data-breach-impacting-internet-and-tv-customers",
     "https://www.bleepingcomputer.com/news/security/rogue-external-mfa-providers-can-steal-passwords-during-logins",
     "https://www.bleepingcomputer.com/news/security/rogue-openai-agents-behind-potentially-malicious-wikipedia-edits",
     "https://www.bleepingcomputer.com/news/security/rogue-ransomware-affiliate-ransom-busters-poses-as-recovery-firm",
@@ -2911,6 +2916,7 @@
     "https://www.bleepingcomputer.com/news/security/vietnamese-man-charged-in-16-million-pig-butchering-crypto-scam",
     "https://www.bleepingcomputer.com/news/security/viral-ai-actress-hotline-face-scans-every-caller-watches-their-mood",
     "https://www.bleepingcomputer.com/news/security/vmware-patches-vcenter-zero-day-exploited-in-attacks-since-september",
+    "https://www.bleepingcomputer.com/news/security/vodafone-data-breach-exposes-banking-details-of-some-uk-customers",
     "https://www.bleepingcomputer.com/news/security/volt-typhoon-hides-zero-day-attacks-using-silent-train-framework",
     "https://www.bleepingcomputer.com/news/security/voya-financial-discloses-data-breach-exposing-financial-advisors-info",
     "https://www.bleepingcomputer.com/news/security/w3c-resets-all-account-passwords-after-hackers-breach-its-systems",
@@ -5698,5 +5704,5 @@
     "https://yyhh.org/blog/2026/10/ai-is-a-tool",
     "https://zmievsa.org/posts/the-bitter-lesson-ate-your-ai-factory"
   ],
-  "updated_at": "2026-12-27T11:57:51.960151+00:00"
+  "updated_at": "2026-12-27T18:01:34.929616+00:00"
 }
